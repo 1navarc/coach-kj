@@ -588,7 +588,7 @@ async function remindersSheet() {
 
 function methodOptions(c) {
   const n = creditsOf(c);
-  return `${n ? `<option value="package">Package (${n} left)</option>` : ''}<option value="venmo">Venmo</option><option value="cash">Cash</option><option value="check">Check</option>`;
+  return `${n ? `<option value="package">Package (${n} left)</option>` : ''}<option value="bill">Monthly bill</option><option value="venmo">Venmo</option><option value="cash">Cash</option><option value="check">Check</option>`;
 }
 
 function addLessonSheet(time) {

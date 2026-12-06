@@ -82,8 +82,8 @@ service cloud.firestore {
     function dayChangeOk(date, before, n) {
       let bid = n.get('lastBooking', '');
       let p = bookingPath(bid);
-      let oldSet = blockSetOn(exists(p) ? get(p).data : null, date);
-      let newSet = blockSetOn(existsAfter(p) ? getAfter(p).data : null, date);
+      let oldSet = exists(p) ? blockSetOn(get(p).data, date) : [].toSet();
+      let newSet = existsAfter(p) ? blockSetOn(getAfter(p).data, date) : [].toSet();
       let d = n.blocks.diff(before);
       return n.keys().hasOnly(['date', 'blocks', 'lastBooking']) && n.date == date && bid is string && bid != ''
         && n.blocks is map
@@ -91,7 +91,7 @@ service cloud.firestore {
         && d.addedKeys().hasAll(newSet.difference(oldSet)) && d.addedKeys().hasOnly(newSet.difference(oldSet))
         && d.removedKeys().hasOnly(oldSet.difference(newSet));
     }
-    function blockSetOn(b, date) { return b != null && b.date == date ? b.get('blocks', []).toSet() : [].toSet(); }
+    function blockSetOn(b, date) { return b.date == date ? b.get('blocks', []).toSet() : [].toSet(); }
 
     // links/{token}: readable only by someone who already knows the exact token.
     match /links/{token} {
