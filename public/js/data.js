@@ -3,7 +3,7 @@
 // Every change also writes a time-stamped entry to the activity log (history),
 // and entries about a customer are copied to their own link so they can see them.
 import { firebaseConfig } from './firebase-config.js';
-import { withDefaults, blockKeys, flatDays, slotKey, blockIds, blockTimes, makeToken, firstName, todayStr, addDays, weekStart, startAtDate, mirrorOf, CUSTOMER_EVENTS } from './common.js';
+import { withDefaults, priceFor, blockKeys, flatDays, slotKey, blockIds, blockTimes, makeToken, firstName, todayStr, addDays, weekStart, startAtDate, mirrorOf, CUSTOMER_EVENTS } from './common.js';
 
 const SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
 export const isDemo = !firebaseConfig.projectId || new URLSearchParams(location.search).has('demo');
@@ -95,9 +95,9 @@ async function fireApi() {
     async getSlots(from, to) { return flatDays(rows(await getDocs(range('days', from, to)))); },
     async bookAsCustomer(token, link, b) {
       const ref = doc(collection(db, 'bookings'));
-      const extra = { startAt: startAtDate(b.date, b.time), createdAt: serverTimestamp(), createdBy: 'customer' };
+      const extra = { startAt: startAtDate(b.date, b.time), createdAt: serverTimestamp(), createdBy: 'customer', hourly: Number(link.rate) || 0 };
       if (b.method === 'package') extra.paidAt = serverTimestamp();
-      const booking = newBooking({ ...b, token, customerId: link.customerId, name: link.firstName, rate: link.rate }, extra);
+      const booking = newBooking({ ...b, token, customerId: link.customerId, name: link.firstName, rate: priceFor(link.rate, b.minutes) }, extra);
       const batch = writeBatch(db);
       batch.set(ref, booking);
       writeDay(batch, b.date, own(booking.blocks, ref.id), [], ref.id);
@@ -135,6 +135,18 @@ async function fireApi() {
       await batch.commit();
     },
 
+    // Cancel inside a fee window: the lesson stays on their bill at the policy's percentage, and its time opens back up.
+    async lateCancelLesson(token, link, lesson, reason, pct) {
+      const batch = writeBatch(db);
+      const data = { cancelled: true, cancelPct: pct, cancelReason: reason || '', cancelledAt: serverTimestamp(), cancelledBy: 'customer', blocks: [] };
+      batch.update(doc(db, 'bookings', lesson.id), data);
+      const day = await readDay(lesson.date);
+      writeDay(batch, lesson.date, {}, lessonKeys(lesson).filter(k => day[k] === lesson.id), lesson.id);
+      batch.update(mirrorRef(token, lesson.id), { cancelled: true, cancelPct: pct, cancelReason: reason || '' });
+      log(batch, lessonEvent('cancelled', 'customer', { ...lesson, token, customerId: link.customerId, name: link.firstName }, { reason: reason || undefined, pct }));
+      await batch.commit();
+    },
+
     // ----- coach -----
     onAuth(cb) { return authMod.onAuthStateChanged(getAuth(), u => cb(u ? { uid: u.uid, email: u.email || '', name: u.displayName || '' } : null)); },
     async signIn() {
@@ -165,7 +177,7 @@ async function fireApi() {
       const dayMap = Object.fromEntries(rows(days).map(d => [d.date, { ...(d.blocks || {}) }]));
       const batch = writeBatch(db); let n = 0;
       const touched = new Set();
-      rows(bks).forEach(b => {
+      rows(bks).filter(b => !b.cancelled).forEach(b => {
         const keys = lessonKeys(b);
         if (!b.blocks) { batch.update(doc(db, 'bookings', b.id), { blocks: keys }); n++; }
         const d = dayMap[b.date] = dayMap[b.date] || {};
@@ -216,28 +228,33 @@ async function fireApi() {
     },
     // opts: reason, note, credit (dollars put on their account when a paid lesson is cancelled).
     async cancelBooking(bk, others, opts = {}) {
-      const batch = writeBatch(db);
-      batch.delete(doc(db, 'bookings', bk.id));
+      const batch = writeBatch(db), pct = Number(opts.pct) || 0;
+      if (pct) {
+        // Late cancel with a fee: keep it on the bill at pct% (a package lesson is used up), free the time.
+        const data = { cancelled: true, cancelPct: pct, cancelReason: opts.reason || '', cancelNote: opts.note || '', cancelledAt: serverTimestamp(), cancelledBy: 'coach', blocks: [] };
+        batch.update(doc(db, 'bookings', bk.id), data);
+        if (bk.token) batch.set(mirrorRef(bk.token, bk.id), mirrorOf({ ...bk, ...data }));
+      } else {
+        batch.delete(doc(db, 'bookings', bk.id));
+        if (bk.token) {
+          batch.delete(mirrorRef(bk.token, bk.id));
+          if (bk.paidMethod === 'package') batch.update(doc(db, 'links', bk.token), { credits: increment(1), lastCreditBooking: bk.id });
+        }
+      }
       const day = await readDay(bk.date), mine = lessonKeys(bk).filter(k => day[k] === bk.id);
       if (others.length) writeDay(batch, bk.date, own(mine, others[0].id), [], bk.id);
       else writeDay(batch, bk.date, {}, mine, bk.id);
-      if (bk.token) {
-        batch.delete(mirrorRef(bk.token, bk.id));
-        if (bk.paidMethod === 'package') batch.update(doc(db, 'links', bk.token), { credits: increment(1), lastCreditBooking: bk.id });
-      }
       const credit = Number(opts.credit) || 0;
       if (credit) {
-        batch.update(doc(db, 'customers', bk.customerId), { moneyCredit: increment(credit) });
         if (bk.token) batch.update(doc(db, 'links', bk.token), { moneyCredit: increment(credit) });
       }
       log(batch, lessonEvent('cancelled', 'coach', bk, { method: bk.paidMethod === 'package' ? 'package' : bk.method,
-        reason: opts.reason || undefined, note: opts.note || undefined, credit: credit || undefined }));
+        reason: opts.reason || undefined, note: opts.note || undefined, credit: credit || undefined, pct: pct || undefined }));
       await batch.commit();
     },
     // A credit (+, lowers their bill) or extra charge (−) on a customer's account.
     async adjustCredit(c, amount, reason) {
       const batch = writeBatch(db);
-      batch.update(doc(db, 'customers', c.id), { moneyCredit: increment(amount) });
       if (c.token) batch.update(doc(db, 'links', c.token), { moneyCredit: increment(amount) });
       log(batch, { type: 'adjustment', by: 'coach', customerId: c.id, name: c.name, token: c.token || undefined, amount, reason });
       await batch.commit();
@@ -251,7 +268,6 @@ async function fireApi() {
         if (l.token) batch.set(mirrorRef(l.token, l.id), mirrorOf({ ...l, ...data }));
       });
       if (bill.creditUsed) {
-        batch.update(doc(db, 'customers', c.id), { moneyCredit: increment(-bill.creditUsed) });
         if (c.token) batch.update(doc(db, 'links', c.token), { moneyCredit: increment(-bill.creditUsed) });
       }
       log(batch, { type: 'bill_paid', by: 'coach', customerId: c.id, name: c.name, token: c.token || undefined, month, monthLabel,
@@ -320,7 +336,7 @@ async function fireApi() {
 
 // ---------- Demo store (this browser only) ----------
 function demoApi() {
-  const KEY = 'coachkj-demo-v4';
+  const KEY = 'coachkj-demo-v5';
   let mem = null;
   const load = () => {
     if (mem) return mem;
@@ -364,9 +380,9 @@ function demoApi() {
       if (takenBy(st, b.date, b.time, b.minutes, null)) throw denied();
       if (b.method === 'package' && !((st.links[token].credits || 0) > 0)) throw denied();
       const id = newId();
-      const extra = { createdBy: 'customer', createdAt: now() };
+      const extra = { createdBy: 'customer', createdAt: now(), hourly: Number(link.rate) || 0 };
       if (b.method === 'package') extra.paidAt = now();
-      const booking = newBooking({ ...b, token, customerId: link.customerId, name: link.firstName, rate: link.rate }, extra);
+      const booking = newBooking({ ...b, token, customerId: link.customerId, name: link.firstName, rate: priceFor(link.rate, b.minutes) }, extra);
       st.bookings[id] = booking;
       claim(st, b.date, b.time, booking.minutes, id);
       mirrors(st, token)[id] = mirrorOf(booking);
@@ -394,6 +410,14 @@ function demoApi() {
       delete mirrors(st, token)[lesson.id];
       if (lesson.paidMethod === 'package') st.links[token].credits = (st.links[token].credits || 0) + 1;
       log(st, lessonEvent('cancelled', 'customer', { ...lesson, token, customerId: link.customerId, name: link.firstName }, { reason: reason || undefined }));
+      notify();
+    },
+    async lateCancelLesson(token, link, lesson, reason, pct) {
+      const st = fresh(); const bk = st.bookings[lesson.id]; if (!bk) throw denied();
+      Object.assign(bk, { cancelled: true, cancelPct: pct, cancelReason: reason || '', cancelledAt: now(), cancelledBy: 'customer', blocks: [] });
+      blockIds(lesson.date, lesson.time, lesson.minutes).forEach(id => freeSlot(st, id, lesson.id));
+      Object.assign(mirrors(st, token)[lesson.id], { cancelled: true, cancelPct: pct, cancelReason: reason || '' });
+      log(st, lessonEvent('cancelled', 'customer', { ...lesson, token, customerId: link.customerId, name: link.firstName }, { reason: reason || undefined, pct }));
       notify();
     },
     onAuth(cb) { setTimeout(() => cb(user), 0); return () => {}; },
@@ -436,9 +460,17 @@ function demoApi() {
       notify();
     },
     async cancelBooking(bk, others, opts = {}) {
-      const st = fresh(); delete st.bookings[bk.id];
+      const st = fresh(), pct = Number(opts.pct) || 0;
       const credit = Number(opts.credit) || 0;
-      if (credit) { const c = st.customers[bk.customerId]; if (c) c.moneyCredit = (c.moneyCredit || 0) + credit; if (bk.token && st.links[bk.token]) st.links[bk.token].moneyCredit = (st.links[bk.token].moneyCredit || 0) + credit; }
+      if (credit && bk.token && st.links[bk.token]) st.links[bk.token].moneyCredit = (st.links[bk.token].moneyCredit || 0) + credit;
+      if (pct) {
+        Object.assign(st.bookings[bk.id], { cancelled: true, cancelPct: pct, cancelReason: opts.reason || '', cancelNote: opts.note || '', cancelledAt: now(), cancelledBy: 'coach', blocks: [] });
+        (bk.slotIds || blockIds(bk.date, bk.time, bk.minutes)).forEach(id => freeSlot(st, id, bk.id, others));
+        if (bk.token) mirrors(st, bk.token)[bk.id] = mirrorOf(st.bookings[bk.id]);
+        log(st, lessonEvent('cancelled', 'coach', bk, { method: bk.paidMethod === 'package' ? 'package' : bk.method, reason: opts.reason || undefined, note: opts.note || undefined, credit: credit || undefined, pct }));
+        notify(); return;
+      }
+      delete st.bookings[bk.id];
       (bk.slotIds || blockIds(bk.date, bk.time, bk.minutes)).forEach(id => freeSlot(st, id, bk.id, others));
       if (bk.token) {
         delete mirrors(st, bk.token)[bk.id];
@@ -449,7 +481,7 @@ function demoApi() {
       notify();
     },
     async adjustCredit(c, amount, reason) {
-      const st = fresh(); const cu = st.customers[c.id]; if (cu) cu.moneyCredit = (cu.moneyCredit || 0) + amount;
+      const st = fresh();
       if (c.token && st.links[c.token]) st.links[c.token].moneyCredit = (st.links[c.token].moneyCredit || 0) + amount;
       log(st, { type: 'adjustment', by: 'coach', customerId: c.id, name: c.name, token: c.token, amount, reason });
       notify();
@@ -461,7 +493,7 @@ function demoApi() {
         st.bookings[l.id] = { ...st.bookings[l.id], ...data };
         if (l.token) mirrors(st, l.token)[l.id] = mirrorOf(st.bookings[l.id]);
       });
-      if (bill.creditUsed) { const cu = st.customers[c.id]; if (cu) cu.moneyCredit = (cu.moneyCredit || 0) - bill.creditUsed; if (c.token && st.links[c.token]) st.links[c.token].moneyCredit = (st.links[c.token].moneyCredit || 0) - bill.creditUsed; }
+      if (bill.creditUsed) { if (c.token && st.links[c.token]) st.links[c.token].moneyCredit = (st.links[c.token].moneyCredit || 0) - bill.creditUsed; }
       log(st, { type: 'bill_paid', by: 'coach', customerId: c.id, name: c.name, token: c.token, month, monthLabel, amount: bill.due, method,
         creditUsed: bill.creditUsed > 0 ? bill.creditUsed : undefined, lessons: bill.unpaidLessons.length });
       notify();
@@ -517,8 +549,8 @@ function seed() {
   let n = 0;
   const log = (e, h) => { st.history['h' + (n++)] = { ...e, at: ago(h) }; };
   const people = [
-    ['Maya Lee', 'private', 75, 'demo-maya-0001', 0], ['Jordan Brooks', 'semi', 45, 'demo-jordan-01', 0],
-    ['Leo Martinez', 'junior', 50, 'demo-leo-00001', 0], ['Ava Kim', 'private', 80, 'demo-ava-00001', 5]
+    ['Maya Lee', 'private', 100, 'demo-maya-0001', 0], ['Jordan Brooks', 'semi', 60, 'demo-jordan-01', 0],
+    ['Leo Martinez', 'junior', 80, 'demo-leo-00001', 0], ['Ava Kim', 'private', 100, 'demo-ava-00001', 5]
   ];
   people.forEach(([name, type, rate, token, credits], i) => {
     const id = 'c' + i;
@@ -533,7 +565,7 @@ function seed() {
   const add = (cid, date, time, method, paid, h) => {
     const c = st.customers[cid]; const id = 'b' + Object.keys(st.bookings).length;
     const b = { token: c.token, customerId: cid, name: firstName(c.name), lessonTypeId: c.lessonTypeId, lessonName: names[c.lessonTypeId],
-      minutes: c.lessonTypeId === 'junior' ? 45 : 60, date, time, rate: c.rate, method, status: paid ? 'paid' : 'unpaid',
+      minutes: c.lessonTypeId === 'junior' ? 45 : 60, date, time, rate: priceFor(c.rate, c.lessonTypeId === 'junior' ? 45 : 60), hourly: c.rate, method, status: paid ? 'paid' : 'unpaid',
       paidOn: paid ? today : null, paidMethod: paid ? method : null, paidAt: paid ? ago(h - 1) : null, slotId: slotKey(date, time),
       createdBy: 'customer', createdAt: ago(h) };
     b.slotIds = blockIds(date, time, b.minutes);

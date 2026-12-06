@@ -22,7 +22,10 @@ export const DEFAULT_SETTINGS = {
     '1': WEEKDAY_HOURS, '2': WEEKDAY_HOURS, '3': WEEKDAY_HOURS,
     '4': WEEKDAY_HOURS, '5': WEEKDAY_HOURS, '6': ['07:00', '08:00', '09:00', '10:00'], '0': ['08:00', '09:00', '10:00']
   },
-  blockedDays: []
+  blockedDays: [],
+  baseRate: 100, // dollars per hour; a lesson's price follows its length
+  // Late-cancel charges: "less than N hours before the lesson → charge P%". Earlier than all of them is free.
+  cancelPolicy: [{ hours: 2, pct: 100 }, { hours: 24, pct: 50 }]
 };
 
 export function withDefaults(s) {
@@ -31,8 +34,31 @@ export function withDefaults(s) {
   if (!Array.isArray(out.lessonTypes) || !out.lessonTypes.length) out.lessonTypes = DEFAULT_SETTINGS.lessonTypes;
   out.availability = { ...DEFAULT_SETTINGS.availability, ...(src.availability || {}) };
   if (!Array.isArray(out.blockedDays)) out.blockedDays = [];
+  if (!Array.isArray(out.cancelPolicy)) out.cancelPolicy = DEFAULT_SETTINGS.cancelPolicy;
+  out.baseRate = Number(out.baseRate) > 0 ? Number(out.baseRate) : DEFAULT_SETTINGS.baseRate;
   return out;
 }
+
+// ----- prices and the cancellation policy -----
+// Price of one lesson from an hourly rate, to the cent.
+export function priceFor(hourly, minutes) { return Math.round((Number(hourly) || 0) * (Number(minutes) || 60) / 60 * 100) / 100; }
+// Policy tiers, shortest window first (the same order the database rules check them in).
+export function policyOf(s) {
+  return (s.cancelPolicy || []).map(r => ({ hours: Math.round(Number(r.hours)) || 0, pct: Math.min(100, Math.max(0, Math.round(Number(r.pct)) || 0)) }))
+    .filter(r => r.hours > 0).sort((a, b) => a.hours - b.hours).slice(0, 3);
+}
+export function feePctAt(policy, hoursLeft) { for (const r of policy) if (hoursLeft < r.hours) return r.pct; return 0; }
+// Hours before a lesson after which cancelling or moving costs something (0 = always free).
+export function freeUntil(policy) { const charged = policy.filter(r => r.pct > 0); return charged.length ? charged[charged.length - 1].hours : 0; }
+export function policyText(policy) {
+  const charged = policy.filter(r => r.pct > 0);
+  if (!charged.length) return 'Cancel or move free anytime before your lesson.';
+  const parts = [`Free to cancel or move up to ${charged[charged.length - 1].hours} hours before.`];
+  charged.slice().reverse().forEach(r => parts.push(`Less than ${r.hours} hours: ${r.pct === 100 ? 'full price' : r.pct + '% charge'}.`));
+  return parts.join(' ');
+}
+// What a lesson costs: its price, or the late-cancel share of it if it was cancelled with a fee.
+export function chargeOf(b) { return b.cancelled ? Math.round((Number(b.rate) || 0) * (Number(b.cancelPct) || 0)) / 100 : Number(b.rate) || 0; }
 
 export function lessonById(settings, id) {
   return settings.lessonTypes.find(l => l.id === id) || settings.lessonTypes[0];
@@ -106,7 +132,8 @@ export function hoursUntil(date, time) { return (startAtDate(date, time).getTime
 // What a customer may see about one of their own lessons.
 export function mirrorOf(b) {
   return { date: b.date, time: b.time, lessonName: b.lessonName || 'Lesson', minutes: Number(b.minutes) || 60, rate: Number(b.rate) || 0,
-    method: b.method || 'venmo', status: b.status || 'unpaid', paidOn: b.paidOn || null, paidMethod: b.paidMethod || null };
+    method: b.method || 'venmo', status: b.status || 'unpaid', paidOn: b.paidOn || null, paidMethod: b.paidMethod || null,
+    ...(b.cancelled ? { cancelled: true, cancelPct: Number(b.cancelPct) || 0, cancelReason: b.cancelReason || '' } : {}) };
 }
 
 // ----- time stamps and the activity log -----
@@ -126,7 +153,7 @@ export function creditDelta(e) {
   if (e.type === 'package_added') return Number(e.size) || 0;
   if (e.type === 'package_removed') return -(Number(e.size) || 0);
   if (e.type === 'booked' && e.method === 'package') return -1;
-  if (e.type === 'cancelled' && e.method === 'package') return 1;
+  if (e.type === 'cancelled' && e.method === 'package' && !e.pct) return 1; // a late cancel uses the lesson up
   return 0;
 }
 // Newest first, with the package balance after each credit or debit (works back from today's balance).
@@ -142,7 +169,8 @@ export function eventText(e) {
     case 'booked': return `Booked ${lesson}` + (e.method === 'package' ? ' · used 1 package lesson' : e.method ? ` · paying by ${PAY[e.method] || e.method}` : '');
     case 'moved': return `Moved ${when(e.fromDate, e.fromTime)} → ${lesson}`;
     case 'cancelled': return `Cancelled ${lesson}` + (e.reason ? ` (${e.reason}${e.note ? ': ' + e.note : ''})` : '')
-      + (e.method === 'package' ? ' · package lesson returned' : '') + (e.credit ? ` · ${money(e.credit)} credited` : '');
+      + (e.pct ? ` · late cancel, ${e.pct}% charged${e.method === 'package' ? ' (package lesson used)' : ''}` : e.method === 'package' ? ' · package lesson returned' : '')
+      + (e.credit ? ` · ${money(e.credit)} credited` : '');
     case 'adjustment': return (Number(e.amount) >= 0 ? `Credit ${money(e.amount)}` : `Extra charge ${money(-e.amount)}`) + (e.reason ? ` · ${e.reason}` : '');
     case 'bill_paid': return `Paid ${e.monthLabel || 'monthly'} bill · ${money(e.amount)} by ${PAY[e.method] || e.method}` + (e.creditUsed ? ` (+ ${money(e.creditUsed)} credit used)` : '');
     case 'paid': return `Paid ${money(e.rate)} by ${PAY[e.method] || e.method} for ${lesson}`;
@@ -165,7 +193,7 @@ export function eventText(e) {
 // ----- monthly bills -----
 export function monthRange(ds) { const m = monthStart(ds); return [m, addDays(m, daysInMonth(m) - 1)]; }
 const isPkg = l => l.paidMethod === 'package' || l.method === 'package';
-const sumRate = a => a.reduce((t, l) => t + (Number(l.rate) || 0), 0);
+const sumRate = a => Math.round(a.reduce((t, l) => t + chargeOf(l), 0) * 100) / 100;
 // One customer's bill for a month: lessons dated in the month, 'cancelled' log entries dated in the month,
 // and their account credit (+ lowers the bill, − is an extra charge).
 export function monthBill(lessons, cancels, moneyCredit) {
@@ -174,11 +202,15 @@ export function monthBill(lessons, cancels, moneyCredit) {
   const charged = items.filter(l => !isPkg(l));
   const billed = sumRate(charged), paid = sumRate(charged.filter(l => l.status === 'paid'));
   const unpaid = billed - paid, credit = Number(moneyCredit) || 0;
-  return { items, charged, unpaidLessons: charged.filter(l => l.status !== 'paid'), cancels: cancels.slice().sort(byDT),
+  // Late cancels stay on the bill as their own (charged) lesson line, so only free cancellations are listed separately.
+  return { items, charged, unpaidLessons: charged.filter(l => l.status !== 'paid'), cancels: cancels.filter(c => !c.pct).sort(byDT),
+    lateCancels: items.filter(l => l.cancelled),
     billed, paid, unpaid, credit, due: Math.max(0, unpaid - credit), creditUsed: credit > 0 ? Math.min(credit, unpaid) : credit };
 }
 export function billLines(bill) {
-  const lines = bill.items.map(l => `${fmtDate(l.date)}, ${fmtTime(l.time)} — ${isPkg(l) ? 'package lesson' : money(l.rate) + (l.status === 'paid' ? ' (paid)' : '')}`);
+  const lines = bill.items.map(l => l.cancelled
+    ? `${fmtDate(l.date)}, ${fmtTime(l.time)} — late cancel${l.cancelReason ? ` (${l.cancelReason})` : ''}, ${l.cancelPct}%: ${isPkg(l) ? 'package lesson used' : money(chargeOf(l)) + (l.status === 'paid' ? ' (paid)' : '')}`
+    : `${fmtDate(l.date)}, ${fmtTime(l.time)} — ${isPkg(l) ? 'package lesson' : money(l.rate) + (l.status === 'paid' ? ' (paid)' : '')}`);
   bill.cancels.forEach(c => lines.push(`${fmtDate(c.date)} — cancelled${c.reason ? ` (${c.reason})` : ''}, no charge${c.credit ? `; ${money(c.credit)} credited` : ''}`));
   return lines;
 }
@@ -194,7 +226,7 @@ export function billText(first, monthLabel, bill, { venmo, link } = {}) {
   return parts.join('\n');
 }
 
-export function money(n) { const v = Number(n) || 0; return '$' + (Number.isInteger(v) ? v : v.toFixed(2)); }
+export function money(n) { const v = Math.round((Number(n) || 0) * 100) / 100; return '$' + (Number.isInteger(v) ? v : v.toFixed(2)); }
 export function firstName(name) { return String(name || '').trim().split(/\s+/)[0] || ''; }
 export function initials(name) {
   const p = String(name || '').trim().split(/\s+/).filter(Boolean);

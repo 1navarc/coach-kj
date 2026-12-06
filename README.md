@@ -12,7 +12,7 @@ Works on phones and on computers (on a wide screen the customer pages show KJ's 
   - **Schedule:** cancel with a reason (rain, sick, …; paid lessons can be credited), **Rain out** a whole day, week view, add lessons (any length, any quarter hour, repeat weekly), block times or days, and **Text tomorrow's reminders** (opens Messages with each reminder written).
   - **Bills:** one bill per customer per month: lessons, cancellations with their reason, credits, what's paid and the total due. **Text bill** sends it itemized with a Venmo link for the total; **Mark month paid** clears the month in one tap; **Adjust** adds a credit or extra charge.
   - **Customers:** rates, "Text link", lesson packages that count down, and each customer's full time-stamped history.
-  - **Settings:** Venmo handle, location, hours, availability and lesson types.
+  - **Settings:** Venmo handle, location, hours, availability, lesson types, **base rate per hour** (prices follow lesson length), and the **cancellation policy** (e.g. less than 24 hours = 50%, less than 2 hours = full price; checked by the database rules too).
 - **Activity log** (button on Who paid): every booking, move, cancel, payment, package and change, with date, time and who did it. Entries can't be edited or deleted. Each customer sees their own lesson, payment and package-credit lines under **Your account** on their link.
 
 The first Google account to sign in at `/coach` is asked to claim the site. After that, only that account can open the backend. **Sign in yourself right after the first deploy.**

@@ -3,7 +3,8 @@ import { getApi, isDemo } from './data.js';
 import {
   esc, barHTML, ICON, lessonById, todayStr, addDays, dowOf, weekStart, fmtDate, fmtTime, money, firstName, initials,
   smsHref, linkUrl, copyText, toast, venmoHandle, DOW, DOW_LONG, fmtStamp, eventText, withBalances, hoursUntil, blockTimes, endTime,
-  CANCEL_REASONS, monthRange, monthStart, addMonths, monthBill, billLines, billText, venmoHref
+  CANCEL_REASONS, monthRange, monthStart, addMonths, monthBill, billLines, billText, venmoHref,
+  priceFor, policyOf, feePctAt, policyText, chargeOf
 } from './common.js';
 
 const app = document.getElementById('app');
@@ -17,6 +18,9 @@ const subs = {};
 const METHOD = { venmo: 'Venmo', cash: 'Cash', check: 'Check', package: 'Package' };
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const creditsOf = c => Math.max(0, Number(((c && st.links[c.token]) || {}).credits) || 0);
+// Account credit in dollars (+ lowers their bill, − is an extra charge). Kept on their link so they can see it too.
+const moneyOf = c => Number(((c && st.links[c.token]) || {}).moneyCredit) || 0;
+const priceOf = (c, minutes) => priceFor(c.rate, minutes);
 const HOURS = Array.from({ length: 15 }, (_, i) => `${String(i + 6).padStart(2, '0')}:00`);
 
 init();
@@ -63,7 +67,8 @@ function stopData() { Object.values(subs).forEach(fn => { try { fn && fn(); } ca
 function draftFrom(s) {
   return {
     venmoHandle: s.venmoHandle ? '@' + venmoHandle(s.venmoHandle) : '', checkName: s.checkName || '', location: s.location || '',
-    hoursText: s.hoursText || '', coachPhone: s.coachPhone || '', bio: s.bio || '',
+    hoursText: s.hoursText || '', coachPhone: s.coachPhone || '', bio: s.bio || '', baseRate: String(s.baseRate || 100),
+    cancelPolicy: policyOf(s).map(r => ({ hours: String(r.hours), pct: String(r.pct) })),
     availability: Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map(d => [String(d), (s.availability[String(d)] || []).slice().sort()])),
     lessonTypes: s.lessonTypes.map(l => ({ ...l }))
   };
@@ -84,6 +89,7 @@ function weekNav() {
   </div>${isThis ? '' : '<button class="link-btn" data-act="thisWeek">Jump to this week</button>'}`;
 }
 function payTag(b) {
+  if (b.cancelled && b.status !== 'paid' && b.paidMethod !== 'package') return `<span class="tag tag-owed">${ICON.clock}Late cancel · ${esc(b.cancelPct)}%</span>`;
   if (b.status === 'paid' && b.paidMethod === 'package') return `<span class="tag tag-gold">${ICON.check}Package lesson</span>`;
   if (b.status === 'paid') return `<span class="tag tag-paid">${ICON.check}Paid ${esc(fmtDate(b.paidOn || b.date))} · ${esc(METHOD[b.paidMethod] || 'Paid')}</span>`;
   const t = b.method === 'cash' ? 'Cash at lesson' : b.method === 'check' ? 'Check at lesson' : b.method === 'bill' ? 'On monthly bill' : 'Not paid';
@@ -93,7 +99,7 @@ function payTag(b) {
 // ---------- Who paid ----------
 function payRow(b, map) {
   const c = map[b.customerId];
-  const line = `${b.lessonName || 'Lesson'} · ${fmtDate(b.date)} · ${fmtTime(b.time)} · ${money(b.rate)}`;
+  const line = `${b.lessonName || 'Lesson'} · ${fmtDate(b.date)} · ${fmtTime(b.time)} · ${b.cancelled ? `late cancel ${b.cancelPct}%: ${money(chargeOf(b))}` : money(b.rate)}`;
   let actions = '';
   if (b.status === 'paid' && b.paidMethod === 'package') {
     actions = `<span class="small muted">Prepaid with a package${c ? ` · ${esc(plural(creditsOf(c), 'lesson'))} left` : ''}</span>`;
@@ -117,7 +123,7 @@ function paidTab() {
   const map = custById();
   const wk = st.bookings.slice().sort(byDateTime);
   const paid = wk.filter(b => b.status === 'paid'), owed = wk.filter(b => b.status !== 'paid');
-  const sum = a => a.reduce((t, b) => t + (Number(b.rate) || 0), 0);
+  const sum = a => Math.round(a.reduce((t, b) => t + chargeOf(b), 0) * 100) / 100;
   const shown = st.filter === 'all' ? wk : st.filter === 'paid' ? paid : owed;
   const older = st.unpaid.filter(b => b.date < st.week).sort(byDateTime);
   const pkgs = st.packages.slice().sort((a, b) => String(a.paidOn).localeCompare(String(b.paidOn)));
@@ -150,11 +156,11 @@ function schedTab() {
   const days = [0, 1, 2, 3, 4, 5, 6].map(i => addDays(st.week, i));
   if (!days.includes(st.day)) st.day = days.includes(today) ? today : days[0];
   const strip = days.map(d => {
-    const n = st.bookings.filter(b => b.date === d).length;
+    const n = st.bookings.filter(b => b.date === d && !b.cancelled).length;
     return `<button aria-pressed="${d === st.day}" data-act="day" data-d="${d}" aria-label="${esc(fmtDate(d, 'long'))}, ${n} lesson${n === 1 ? '' : 's'}">
       <span class="wd">${DOW[dowOf(d)]}</span><span class="wn">${Number(d.slice(8))}</span><span class="wc" aria-hidden="true">${'•'.repeat(Math.min(n, 4))}</span></button>`;
   }).join('');
-  const dayB = st.bookings.filter(b => b.date === st.day).sort(byDateTime);
+  const dayB = st.bookings.filter(b => b.date === st.day && !b.cancelled).sort(byDateTime);
   const blocked = new Set(st.slots.filter(x => x.date === st.day && x.blocked).map(x => x.time));
   const busy = new Set(dayB.flatMap(b => blockTimes(b.time, b.minutes)));
   const dayBlocked = s.blockedDays.includes(st.day);
@@ -207,8 +213,8 @@ function schedTab() {
 }
 
 // ---------- Bills (one bill per customer per month) ----------
-const moneyTag = c => !Number(c.moneyCredit) ? '' : Number(c.moneyCredit) > 0
-  ? `<span class="tag tag-paid">${esc(money(c.moneyCredit))} credit</span>` : `<span class="tag tag-owed">${esc(money(-c.moneyCredit))} extra charge</span>`;
+const moneyTag = c => !moneyOf(c) ? '' : moneyOf(c) > 0
+  ? `<span class="tag tag-paid">${esc(money(moneyOf(c)))} credit</span>` : `<span class="tag tag-owed">${esc(money(-moneyOf(c)))} extra charge</span>`;
 async function loadBills() {
   const b = st.bill, month = b.month;
   if (b.loading === month) return;
@@ -224,7 +230,7 @@ async function loadBills() {
 function billRows() {
   const d = st.bill.data;
   return st.customers.slice().sort((a, b) => a.name.localeCompare(b.name)).map(c => ({
-    c, bill: monthBill(d.bookings.filter(x => x.customerId === c.id), d.cancels.filter(e => e.customerId === c.id), c.moneyCredit)
+    c, bill: monthBill(d.bookings.filter(x => x.customerId === c.id), d.cancels.filter(e => e.customerId === c.id), moneyOf(c))
   })).filter(r => r.bill.items.length || r.bill.cancels.length || r.bill.credit);
 }
 function billsTab() {
@@ -239,7 +245,7 @@ function billsTab() {
   const cards = rows.map(({ c, bill }) => {
     const open = b.open[c.id];
     const status = bill.due ? `<span class="tag tag-owed">Owes ${esc(money(bill.due))}</span>` : `<span class="tag tag-paid">${ICON.check}${bill.billed ? 'Paid in full' : 'Nothing due'}</span>`;
-    const n = bill.items.length, nc = bill.cancels.length;
+    const n = bill.items.filter(l => !l.cancelled).length, nc = bill.cancels.length + bill.lateCancels.length;
     const summary = `${plural(n, 'lesson')} · ${money(bill.billed)} billed${bill.paid ? ` · ${money(bill.paid)} paid` : ''}${nc ? ` · ${nc} cancelled` : ''}`;
     const text = billText(firstName(c.name), monthName, bill, { venmo: bill.due && handle ? venmoHref(handle, bill.due, `Coach KJ – ${label} lessons`) : '', link: c.token ? linkUrl(c.token) : '' });
     const marking = b.marking === c.id ? `<div class="picker"><span class="small" style="font-weight:600">Mark ${esc(monthName)} paid · ${esc(money(bill.due))}${bill.creditUsed > 0 ? ` (uses ${esc(money(bill.creditUsed))} credit)` : ''}. Paid how?</span>
@@ -248,7 +254,8 @@ function billsTab() {
     return `<article class="item"><div class="item-top"><span class="name">${esc(c.name)}</span>${status}</div>
       <span class="small muted">${esc(summary)}</span>${moneyTag(c) ? `<span>${moneyTag(c)}</span>` : ''}
       ${open ? `<ul class="billlist">${billLines(bill).map(t => `<li>${esc(t)}</li>`).join('')}</ul>
-        ${bill.cancels.map(x => `<span class="small muted">Cancelled ${esc(fmtStamp(x.at))} · ${x.by === 'customer' ? `by ${esc(x.name || 'customer')}` : 'by you'}</span>`).join('')}` : ''}
+        ${bill.cancels.map(x => `<span class="small muted">${esc(fmtDate(x.date, 'md'))} cancelled ${esc(fmtStamp(x.at))} · ${x.by === 'customer' ? `by ${esc(x.name || 'customer')}` : 'by you'}</span>`).join('')}
+        ${bill.lateCancels.map(l => `<span class="small muted">${esc(fmtDate(l.date, 'md'))} late cancel ${esc(fmtStamp(l.cancelledAt))} · ${l.cancelledBy === 'customer' ? `by ${esc(l.name || 'customer')}` : 'by you'}</span>`).join('')}` : ''}
       ${marking || `<div class="grid2">
         ${c.phone ? `<a class="btn btn-navy btn-sm" href="${esc(smsHref(c.phone, text))}">${ICON.msg}Text bill</a>` : `<button class="btn btn-line btn-sm" disabled>No phone saved</button>`}
         ${bill.unpaidLessons.length || bill.credit < 0 ? `<button class="btn btn-line btn-sm" data-act="billMark" data-cid="${esc(c.id)}">Mark ${esc(monthName)} paid</button>` : `<button class="btn btn-line btn-sm" data-act="copyBill" data-cid="${esc(c.id)}">${ICON.copy}Copy bill</button>`}
@@ -271,25 +278,38 @@ function billsTab() {
 
 function cancelSheet(bk, others) {
   const name = nameOf(bk, custById()), pkg = bk.paidMethod === 'package', paidMoney = bk.status === 'paid' && !pkg;
+  const hoursLeft = hoursUntil(bk.date, bk.time), pct = feePctAt(policyOf(st.settings), hoursLeft);
+  const fee = chargeOf({ ...bk, cancelled: true, cancelPct: pct });
+  const when = hoursLeft > 0 ? `${hoursLeft < 1 ? 'less than an hour' : plural(Math.floor(hoursLeft), 'hour')} before` : 'after it started';
   openSheet(`<h2 class="h2">Cancel ${esc(firstName(name))}'s lesson?</h2>
     <p class="muted">${esc(fmtDate(bk.date))} · ${esc(fmtTime(bk.time))}. The time opens back up${pkg ? ' and their package lesson goes back to them' : ''}.</p>
     <fieldset class="field" style="border:0;padding:0;margin:0"><legend style="font-size:14px;font-weight:600;margin-bottom:8px">Reason</legend>
       <div class="chips">${CANCEL_REASONS.map(r => `<label class="chip"><input type="radio" name="reason" value="${esc(r)}" class="sr">${esc(r)}</label>`).join('')}</div></fieldset>
     <div class="field"><label for="x-note">Note (optional)</label><input id="x-note" name="note" autocomplete="off" placeholder="e.g. Courts flooded"></div>
-    ${paidMoney ? `<label class="checkrow"><input type="checkbox" name="credit" checked><span>They already paid ${esc(money(bk.rate))}. Credit it to their account (it comes off their next bill).</span></label>` : ''}
-    <p class="small muted">${pkg ? '' : 'They won’t be charged. '}It shows on their bill as cancelled, with this reason and today’s date and time.</p>
+    ${pct ? `<label class="checkrow"><input type="checkbox" name="fee"><span><b>Charge the late-cancel fee: ${pct}%${pkg ? ' (uses their package lesson)' : ` · ${esc(money(fee))}`}</b><br>
+      <span class="small muted">Cancelling ${esc(when)}. Your policy: ${esc(policyText(policyOf(st.settings)))}</span></span></label>` : ''}
+    ${paidMoney ? `<label class="checkrow"><input type="checkbox" name="credit" checked><span>They already paid ${esc(money(bk.rate))}. Credit <span data-credit>${esc(money(bk.rate))}</span> to their account (it comes off their next bill).</span></label>` : ''}
+    <p class="small muted">It shows on their bill with this reason and today’s date and time${pct ? '' : ', with no charge'}.</p>
     <p class="error" data-err hidden></p>
     <button type="submit" class="btn btn-red">Cancel lesson</button>
     <button type="button" class="link-btn" data-act="closeSheet">Keep it</button>`, async form => {
     const picked = form.querySelector('[name=reason]:checked');
     if (!picked) { const e = form.querySelector('[data-err]'); e.textContent = 'Pick a reason.'; e.hidden = false; form.querySelector('[type=submit]').disabled = false; return; }
-    await api.cancelBooking(bk, others, { reason: picked.value, note: form.note.value.trim(), credit: paidMoney && form.credit && form.credit.checked ? Number(bk.rate) || 0 : 0 });
-    closeSheet(); st.bill.data = null; toast('Lesson cancelled.');
+    const charge = !!(pct && form.fee && form.fee.checked);
+    const credit = paidMoney && form.credit && form.credit.checked ? Math.round(((Number(bk.rate) || 0) - (charge ? fee : 0)) * 100) / 100 : 0;
+    await api.cancelBooking(bk, others, { reason: picked.value, note: form.note.value.trim(), credit, pct: charge ? pct : 0 });
+    closeSheet(); st.bill.data = null; toast(charge ? `Cancelled · ${pct}% late-cancel fee on their bill.` : 'Lesson cancelled.');
+  }, (form, e) => {
+    // The fee is on for customer-side reasons, off for rain and coach cancellations (you can still change it).
+    const picked = form.querySelector('[name=reason]:checked');
+    if (form.fee && picked && e.target.name === 'reason') form.fee.checked = ['Customer cancelled', 'Sick', 'Other'].includes(picked.value);
+    const out = form.querySelector('[data-credit]');
+    if (out) out.textContent = money((Number(bk.rate) || 0) - (form.fee && form.fee.checked ? fee : 0));
   });
 }
 
 async function rainOut() {
-  const dayB = st.bookings.filter(b => b.date === st.day).sort(byDateTime), map = custById();
+  const dayB = st.bookings.filter(b => b.date === st.day && !b.cancelled).sort(byDateTime), map = custById();
   if (!dayB.length || !(await ask(`Rain out ${fmtDate(st.day)}? This cancels all ${plural(dayB.length, 'lesson')} with the reason "Rain / weather". No one is charged, and anyone who already paid gets it credited.`, 'Cancel for rain', true))) return;
   for (const b of dayB) {
     const paidMoney = b.status === 'paid' && b.paidMethod !== 'package';
@@ -308,7 +328,7 @@ async function rainOut() {
 
 function adjustSheet(c) {
   openSheet(`<h2 class="h2">Adjust ${esc(firstName(c.name))}'s bill</h2>
-    <p class="muted">Account now: ${Number(c.moneyCredit) ? (Number(c.moneyCredit) > 0 ? `${esc(money(c.moneyCredit))} credit` : `${esc(money(-c.moneyCredit))} extra charge`) : 'nothing'}.</p>
+    <p class="muted">Account now: ${moneyOf(c) ? (moneyOf(c) > 0 ? `${esc(money(moneyOf(c)))} credit` : `${esc(money(-moneyOf(c)))} extra charge`) : 'nothing'}.</p>
     <div class="grid2">
       <div class="field"><label for="j-kind">Type</label><select id="j-kind" name="kind"><option value="1">Credit (lowers bill)</option><option value="-1">Extra charge</option></select></div>
       <div class="field"><label for="j-amt">Amount ($)</label><input id="j-amt" name="amount" inputmode="decimal" required placeholder="75"></div>
@@ -334,8 +354,8 @@ function custTab() {
     const body = `Hi ${firstName(c.name)}! Here's your booking link for Coach KJ Tennis Pro: ${linkUrl(c.token)} Pick a time and pay right from your phone.`;
     return `<article class="item"><div class="cust"><span class="avatar" aria-hidden="true">${esc(initials(c.name))}</span>
       <div class="grow stack-sm"><span class="name">${esc(c.name)}</span><span class="small muted">${esc(l.name)}${c.phone ? ' · ' + esc(c.phone) : ''}</span>
-        ${creditsOf(c) || c.moneyCredit ? `<span class="row" style="gap:6px;flex-wrap:wrap">${creditsOf(c) ? `<span class="tag tag-gold">${esc(plural(creditsOf(c), 'package lesson'))} left</span>` : ''}${moneyTag(c)}</span>` : ''}</div>
-      <div class="rate"><b>${esc(money(c.rate))}</b><span>per lesson</span></div></div>
+        ${creditsOf(c) || moneyOf(c) ? `<span class="row" style="gap:6px;flex-wrap:wrap">${creditsOf(c) ? `<span class="tag tag-gold">${esc(plural(creditsOf(c), 'package lesson'))} left</span>` : ''}${moneyTag(c)}</span>` : ''}</div>
+      <div class="rate"><b>${esc(money(c.rate))}</b><span>per hour</span></div></div>
       <div class="custbtns"><a class="btn btn-navy btn-sm" href="${esc(smsHref(c.phone, body))}">${ICON.msg}Text link</a>
       <button class="btn btn-line btn-sm" data-act="copyLink" data-id="${esc(c.id)}">${ICON.copy}Copy</button>
       <button class="btn btn-line btn-sm" data-act="editCust" data-id="${esc(c.id)}">Edit</button></div></article>`;
@@ -375,6 +395,19 @@ function setTab() {
   <section class="card">
     <div class="stack-sm"><h2 class="h3">When customers can book</h2><p class="small muted">Tap the hours you teach each day. Customers can start a lesson every 15 minutes inside these hours, as long as it ends in time.</p></div>
     ${avail}
+  </section>
+  <section class="card">
+    <div class="stack-sm"><h2 class="h3">Rates</h2><p class="small muted">Prices follow lesson length: 45 min is ¾ of the hourly rate, 2 hours is double. New customers start at this rate; you can change anyone's rate in Customers.</p></div>
+    <div class="field" style="max-width:220px"><label for="set-baseRate">Base rate per hour ($)</label><input id="set-baseRate" data-bind="baseRate" inputmode="decimal" value="${esc(d.baseRate)}"></div>
+  </section>
+  <section class="card">
+    <div class="stack-sm"><h2 class="h3">Cancellation policy</h2><p class="small muted">Cancelling (or moving) earlier than every rule is free. Customers see this before they cancel, and the charge goes on their bill. Rain and coach cancellations are never charged.</p></div>
+    ${d.cancelPolicy.map((r, i) => `<div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
+      <div class="field" style="width:120px"><label for="pol-h-${i}">Less than (hours)</label><input id="pol-h-${i}" inputmode="numeric" value="${esc(r.hours)}" data-pol="${i}" data-k="hours"></div>
+      <div class="field" style="width:120px"><label for="pol-p-${i}">Charge (%)</label><input id="pol-p-${i}" inputmode="numeric" value="${esc(r.pct)}" data-pol="${i}" data-k="pct"></div>
+      <button class="mini" data-act="rmRule" data-i="${i}" aria-label="Remove rule">✕</button></div>`).join('') || '<p class="small muted">No rules: cancelling is always free.</p>'}
+    ${d.cancelPolicy.length < 3 ? `<button class="btn btn-line btn-sm" data-act="addRule">${ICON.plus}Add a rule</button>` : ''}
+    <p class="small" style="font-weight:600">${esc(policyText(policyOf({ cancelPolicy: d.cancelPolicy })))}</p>
   </section>
   <section class="card">
     <h2 class="h3">Lesson types</h2>
@@ -469,13 +502,13 @@ function lessonOptions(selected) {
 
 function customerSheet(c) {
   const isNew = !c;
-  c = c || { name: '', phone: '', lessonTypeId: st.settings.lessonTypes[0].id, rate: '' };
+  c = c || { name: '', phone: '', lessonTypeId: st.settings.lessonTypes[0].id, rate: st.settings.baseRate };
   openSheet(`<h2 class="h2">${isNew ? 'Add a customer' : 'Edit ' + esc(c.name)}</h2>
     <div class="field"><label for="c-name">Name</label><input id="c-name" name="name" required autocomplete="off" value="${esc(c.name)}" placeholder="First and last name"></div>
     <div class="field"><label for="c-phone">Mobile</label><input id="c-phone" name="phone" type="tel" value="${esc(c.phone)}" placeholder="For texting their link"></div>
     <div class="grid2">
       <div class="field"><label for="c-type">Lesson</label><select id="c-type" name="lessonTypeId">${lessonOptions(c.lessonTypeId)}</select></div>
-      <div class="field"><label for="c-rate">Rate per lesson ($)</label><input id="c-rate" name="rate" inputmode="decimal" required value="${esc(c.rate)}" placeholder="75"></div>
+      <div class="field"><label for="c-rate">Rate per hour ($)</label><input id="c-rate" name="rate" inputmode="decimal" required value="${esc(c.rate)}" placeholder="${esc(st.settings.baseRate)}"></div>
     </div>
     <p class="error" data-err hidden></p>
     <button type="submit" class="btn btn-ball">${isNew ? 'Save customer' : 'Save changes'}</button>
@@ -542,12 +575,12 @@ async function activitySheet() {
 }
 
 function packageSheet(c) {
-  const rate = Number(c.rate) || 0;
+  const rate = priceOf(c, lessonById(st.settings, c.lessonTypeId).minutes); // price of one of their usual lessons
   openSheet(`<h2 class="h2">Package for ${esc(firstName(c.name))}</h2>
     <p class="muted">Record a package they paid for. The lessons go on their balance, and their link lets them book with them.</p>
     <div class="grid2">
       <div class="field"><label for="p-size">Lessons</label><input id="p-size" name="size" inputmode="numeric" required value="6"></div>
-      <div class="field"><label for="p-amount">Price paid ($)</label><input id="p-amount" name="amount" inputmode="decimal" required value="${esc(rate * 6)}"></div>
+      <div class="field"><label for="p-amount">Price paid ($)</label><input id="p-amount" name="amount" inputmode="decimal" required value="${esc(Math.round(rate * 6 * 100) / 100)}"></div>
     </div>
     <div class="field"><label for="p-method">Paid by</label><select id="p-method" name="method"><option value="venmo">Venmo</option><option value="cash">Cash</option><option value="check">Check</option></select></div>
     <p class="small muted">Shows in Who paid as paid today, ${esc(fmtDate(todayStr()))}.</p>
@@ -562,13 +595,13 @@ function packageSheet(c) {
     closeSheet();
     toast(`${firstName(c.name)} now has ${plural(had + size, 'package lesson')}.`);
   }, (form, e) => {
-    if (e.target.name === 'size') { const n = Math.round(Number(form.size.value)); if (n > 0) form.amount.value = rate * n; }
+    if (e.target.name === 'size') { const n = Math.round(Number(form.size.value)); if (n > 0) form.amount.value = Math.round(rate * n * 100) / 100; }
   });
 }
 
 async function remindersSheet() {
   const tmr = addDays(todayStr(), 1);
-  const list = (await api.getBookings(tmr, tmr)).sort(byDateTime);
+  const list = (await api.getBookings(tmr, tmr)).filter(b => !b.cancelled).sort(byDateTime);
   const map = custById(), s = st.settings;
   const rows = list.map(b => {
     const c = map[b.customerId], first = firstName((c && c.name) || b.name || '');
@@ -609,7 +642,7 @@ function addLessonSheet(time) {
     <div class="field"><label for="a-type">Lesson</label><select id="a-type" name="lessonTypeId">${lessonOptions(c0.lessonTypeId)}</select></div>
     <div class="grid2">
       <div class="field"><label for="a-min">Length (minutes)</label><input id="a-min" name="minutes" inputmode="numeric" required value="${esc(lessonById(st.settings, c0.lessonTypeId).minutes)}"></div>
-      <div class="field"><label for="a-rate">Rate ($)</label><input id="a-rate" name="rate" inputmode="decimal" required value="${esc(c0.rate)}"></div>
+      <div class="field"><label for="a-rate">Price ($)</label><input id="a-rate" name="rate" inputmode="decimal" required value="${esc(priceOf(c0, lessonById(st.settings, c0.lessonTypeId).minutes))}"></div>
     </div>
     <p class="small muted" data-ends></p>
     <div class="grid2">
@@ -639,9 +672,14 @@ function addLessonSheet(time) {
   }, (form, e) => {
     if (e.target.name === 'customerId') {
       const c = custs.find(x => x.id === form.customerId.value);
-      if (c) { form.rate.value = c.rate; form.lessonTypeId.value = c.lessonTypeId; form.method.innerHTML = methodOptions(c); form.minutes.value = lessonById(st.settings, c.lessonTypeId).minutes; }
+      if (c) { form.lessonTypeId.value = c.lessonTypeId; form.method.innerHTML = methodOptions(c); form.minutes.value = lessonById(st.settings, c.lessonTypeId).minutes; }
     }
     if (e.target.name === 'lessonTypeId') form.minutes.value = lessonById(st.settings, form.lessonTypeId.value).minutes;
+    // Price follows the customer's hourly rate and the length, unless you type your own.
+    if (['customerId', 'lessonTypeId', 'minutes'].includes(e.target.name)) {
+      const c = custs.find(x => x.id === form.customerId.value), mm = Math.round(Number(form.minutes.value));
+      if (c && mm > 0) form.rate.value = priceOf(c, mm);
+    }
     const ends = form.querySelector('[data-ends]'), m = Math.round(Number(form.minutes.value));
     if (ends && form.time.value && m > 0) ends.textContent = `${fmtTime(form.time.value.slice(0, 5))} to ${fmtTime(endTime(form.time.value.slice(0, 5), m))}`;
   });
@@ -654,6 +692,7 @@ app.addEventListener('input', e => {
   const el = e.target;
   if (el.dataset.in === 'search') { st.search = el.value; render(); return; }
   if (el.dataset.bind) { st.draft[el.dataset.bind] = el.value; markDirty(); return; }
+  if (el.dataset.pol != null) { st.draft.cancelPolicy[Number(el.dataset.pol)][el.dataset.k] = el.value.replace(/\D/g, ''); markDirty(); return; }
   if (el.dataset.lt != null) {
     const l = st.draft.lessonTypes[Number(el.dataset.lt)];
     l[el.dataset.k] = el.dataset.k === 'minutes' ? el.value.replace(/\D/g, '') : el.value;
@@ -731,6 +770,8 @@ app.addEventListener('click', async e => {
         if (i >= 0) list.splice(i, 1); else { list.push(h); list.sort(); }
         markDirty(); el.setAttribute('aria-pressed', String(i < 0)); break;
       }
+      case 'addRule': st.draft.cancelPolicy.push({ hours: '48', pct: '25' }); markDirty(); render(); break;
+      case 'rmRule': st.draft.cancelPolicy.splice(Number(el.dataset.i), 1); markDirty(); render(); break;
       case 'addType': st.draft.lessonTypes.push({ id: 'type-' + Date.now().toString(36), name: '', minutes: 60 }); markDirty(); render(); break;
       case 'rmType': st.draft.lessonTypes.splice(Number(el.dataset.i), 1); markDirty(); render(); break;
       case 'saveSettings': await saveSettings(); break;
@@ -745,10 +786,13 @@ async function saveSettings() {
   const d = st.draft;
   const types = d.lessonTypes.map(l => ({ id: l.id, name: String(l.name).trim(), minutes: Number(l.minutes) || 60 })).filter(l => l.name);
   if (!types.length) { toast('Keep at least one lesson type.'); return; }
+  const baseRate = Number(String(d.baseRate).replace(/[$,\s]/g, ''));
+  if (!(baseRate > 0)) { toast('Set a base rate, like 100.'); return; }
+  const cancelPolicy = policyOf({ cancelPolicy: d.cancelPolicy });
   await api.saveSettings({
     venmoHandle: venmoHandle(d.venmoHandle), checkName: d.checkName.trim(), location: d.location.trim(), hoursText: d.hoursText.trim(),
-    coachPhone: d.coachPhone.trim(), bio: d.bio.trim(), availability: d.availability, lessonTypes: types
+    coachPhone: d.coachPhone.trim(), bio: d.bio.trim(), availability: d.availability, lessonTypes: types, baseRate, cancelPolicy
   });
-  st.dirty = false; st.draft = draftFrom({ ...st.settings, venmoHandle: venmoHandle(d.venmoHandle), checkName: d.checkName, location: d.location, hoursText: d.hoursText, coachPhone: d.coachPhone, bio: d.bio, availability: d.availability, lessonTypes: types });
+  st.dirty = false; st.draft = draftFrom({ ...st.settings, venmoHandle: venmoHandle(d.venmoHandle), checkName: d.checkName, location: d.location, hoursText: d.hoursText, coachPhone: d.coachPhone, bio: d.bio, availability: d.availability, lessonTypes: types, baseRate, cancelPolicy });
   render(); toast('Settings saved.');
 }

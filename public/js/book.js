@@ -3,7 +3,8 @@ import { getApi, isDemo } from './data.js';
 import {
   esc, heroHTML, barHTML, coachCardHTML, ICON, lessonById, todayStr, nowHM, addDays, dowOf, monthStart, addMonths, daysInMonth,
   fmtDate, fmtTime, endTime, slotKey, money, smsHref, venmoHref, venmoHandle, icsText, downloadFile, hoursUntil,
-  fmtStamp, eventText, withBalances, blockTimes, CUSTOMER_REASONS, monthRange, monthBill, billLines
+  fmtStamp, eventText, withBalances, blockTimes, CUSTOMER_REASONS, monthRange, monthBill, billLines,
+  priceFor, policyOf, feePctAt, freeUntil, policyText, chargeOf
 } from './common.js';
 
 const app = document.getElementById('app');
@@ -92,7 +93,11 @@ function accountCard() {
   </section>`;
 }
 const credits = () => Math.max(0, Number(st.link && st.link.credits) || 0);
-const upcoming = () => st.lessons.filter(l => l.date >= todayStr() && hoursUntil(l.date, l.time) > -1).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+const policy = () => policyOf(st.settings);
+const price = () => priceFor(st.link.rate, st.lesson.minutes);
+// Percent charged if this lesson were cancelled right now, per KJ's policy.
+const feeNow = l => feePctAt(policy(), hoursUntil(l.date, l.time));
+const upcoming = () => st.lessons.filter(l => !l.cancelled && l.date >= todayStr() && hoursUntil(l.date, l.time) > -1).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 // ---------- availability ----------
@@ -147,13 +152,15 @@ function lessonTag(l) {
   return `<span class="tag tag-owed">${ICON.clock}${t}</span>`;
 }
 function lessonRow(l) {
-  const far = hoursUntil(l.date, l.time) > 24;
-  const canCancel = l.status !== 'paid' || l.paidMethod === 'package';
+  const left = hoursUntil(l.date, l.time), pct = feeNow(l);
+  const canCancel = left > 0 && (l.status !== 'paid' || l.paidMethod === 'package');
+  const cancelBtn = canCancel ? `<button class="btn btn-line btn-sm" data-act="cancel" data-id="${esc(l.id)}">${pct ? `Cancel (${pct}% fee)` : 'Cancel'}</button>`
+    : (textKJ('Text KJ to cancel', 'btn btn-line btn-sm', `Hi KJ, I need to cancel my ${fmtDate(l.date, 'md')} lesson.`) || '<span class="small muted" style="align-self:center">Paid · text KJ to cancel</span>');
   let actions;
-  if (!far) actions = `<p class="small muted">Starts within 24 hours. Text KJ to make changes.</p>`;
-  else actions = `<div class="grid2"><button class="btn btn-line btn-sm" data-act="move" data-id="${esc(l.id)}">Move</button>
-    ${canCancel ? `<button class="btn btn-line btn-sm" data-act="cancel" data-id="${esc(l.id)}">Cancel</button>`
-      : (textKJ('Text KJ to cancel', 'btn btn-line btn-sm', `Hi KJ, I need to cancel my ${fmtDate(l.date, 'md')} lesson.`) || '<span class="small muted" style="align-self:center">Paid · text KJ to cancel</span>')}</div>`;
+  if (left <= 0) actions = '';
+  else if (!pct) actions = `<div class="grid2"><button class="btn btn-line btn-sm" data-act="move" data-id="${esc(l.id)}">Move</button>${cancelBtn}</div>`;
+  else actions = `<div class="grid2">${textKJ('Text KJ to move', 'btn btn-line btn-sm', `Hi KJ, can I move my ${fmtDate(l.date, 'md')} lesson?`) || '<span></span>'}${cancelBtn}</div>
+    <p class="small muted">Moving online is free only up to ${freeUntil(policy())} hours before.</p>`;
   const pay = l.status !== 'paid' && l.method === 'venmo' && st.settings.venmoHandle
     ? `<a class="btn btn-blue btn-sm" href="${esc(venmoHref(st.settings.venmoHandle, l.rate, `Coach KJ – ${l.lessonName} ${fmtDate(l.date, 'md')} ${fmtTime(l.time)}`))}">Pay ${esc(money(l.rate))} in Venmo</a>` : '';
   return `<div class="lesson"><div class="item-top"><div class="stack-sm"><b>${esc(fmtDate(l.date))} · ${esc(fmtTime(l.time))}–${esc(fmtTime(endTime(l.time, l.minutes)))}</b>
@@ -175,7 +182,7 @@ function homeScreen() {
     <button class="btn btn-ball" data-act="start">Book a lesson ${ICON.arrow}</button>
   </section>
   ${list.length ? `<section class="card"><h2 class="h3">Your lessons</h2>${list.map(lessonRow).join('<div class="divider"></div>')}
-    <p class="small muted">Move or cancel up to 24 hours before your lesson.</p></section>` : ''}
+    <p class="small muted">${esc(policyText(policy()))}</p></section>` : ''}
   ${billCard()}
   ${accountCard()}
   ${coachCardHTML(s)}
@@ -239,7 +246,7 @@ function pickScreen() {
 }
 
 function payScreen() {
-  const s = st.settings, rate = money(st.link.rate), c = credits();
+  const s = st.settings, rate = money(price()), c = credits();
   const opt = (id, title, sub, badge, cls = '') => `<button class="option" aria-pressed="${st.method === id}" data-act="method" data-m="${id}">
     <span class="radio"></span><span class="grow"><span class="t">${title}</span><span class="s">${sub}</span></span><span class="badge ${cls}">${badge}</span></button>`;
   const handle = venmoHandle(s.venmoHandle);
@@ -259,8 +266,10 @@ function payScreen() {
     <div class="kv"><span>When</span><span>${esc(fmtDate(st.date))} · ${esc(fmtTime(st.time))}–${esc(fmtTime(endTime(st.time, st.lesson.minutes)))}</span></div>
     ${s.location ? `<div class="kv"><span>Where</span><span>${esc(s.location)}</span></div>` : ''}
     <div class="divider"></div>
-    <div class="kv" style="align-items:baseline"><span style="color:var(--ink);font-weight:700;font-size:17px">Your rate</span><span style="font-size:20px;font-weight:700">${rate}</span></div>
+    <div class="kv" style="align-items:baseline"><span style="color:var(--ink);font-weight:700;font-size:17px">Price</span><span style="font-size:20px;font-weight:700">${rate}</span></div>
+    <p class="small muted" style="text-align:right;margin-top:-6px">${esc(st.lesson.minutes)} min at ${esc(money(st.link.rate))}/hour</p>
   </section>
+  ${balanceCard()}
   <section class="stack">
     <h2 class="label">How do you want to pay?</h2>
     ${c ? opt('package', 'Package lesson', `${plural(c, 'lesson')} left · already paid`, 'Prepaid', 'ball') : ''}
@@ -274,8 +283,24 @@ function payScreen() {
     <p class="small muted center">${esc(note)}</p>
   </section>
   ${!c ? `<p class="center small muted">Coming often? ${textKJ('Ask KJ about a lesson package', 'link-btn', 'Hi KJ, I’m interested in a lesson package.') || 'Ask KJ about a lesson package.'}</p>` : ''}
-  <p class="center small muted">Need to cancel? You can move or cancel from this link up to 24 hours before.</p>
+  <p class="center small muted">${esc(policyText(policy()))}</p>
 </main>`;
+}
+
+// Their balance while booking: package lessons, account credit, and what this month's bill comes to so far.
+function balanceCard() {
+  const c = credits(), mc = Number(st.link.moneyCredit) || 0;
+  const [from, to] = monthRange(st.date || todayStr());
+  const inMonth = x => x.date >= from && x.date <= to;
+  const bill = monthBill(st.lessons.filter(inMonth), st.history.filter(e => e.type === 'cancelled' && inMonth(e)), mc);
+  const monthName = fmtDate(from, 'month').split(' ')[0];
+  return `<section class="card" style="gap:10px" aria-labelledby="bal-h">
+    <h2 class="h3" id="bal-h">Your balance</h2>
+    ${c ? `<div class="kv"><span>Package lessons</span><span>${esc(plural(c, 'lesson'))} left</span></div>` : ''}
+    <div class="kv"><span>Account credit</span><span style="color:${mc > 0 ? 'var(--paid)' : mc < 0 ? 'var(--owed)' : 'inherit'}">${mc > 0 ? esc(money(mc)) : mc < 0 ? `${esc(money(-mc))} extra charge` : '$0'}</span></div>
+    <div class="kv"><span>${esc(monthName)} bill so far</span><span>${esc(money(bill.due))} due</span></div>
+    <p class="small muted">${mc > 0 ? 'Your credit comes off your monthly bill automatically.' : 'Credits from cancellations or adjustments show here and come off your bill.'}</p>
+  </section>`;
 }
 
 function moveConfirmScreen() {
@@ -303,7 +328,9 @@ function cancelConfirmScreen() {
   <section class="card" style="gap:10px">
     <div class="kv"><span>When</span><span>${esc(fmtDate(l.date))} · ${esc(fmtTime(l.time))}</span></div>
     <div class="kv"><span>Lesson</span><span>${esc(l.lessonName)}</span></div>
-    ${l.paidMethod === 'package' ? '<p class="small muted">Your package lesson goes back to you.</p>' : '<p class="small muted">It comes off your bill.</p>'}
+    ${feeNow(l) ? `<div class="divider"></div><div class="kv"><span>Late-cancel charge</span><span>${feeNow(l)}% · ${l.paidMethod === 'package' ? 'uses your package lesson' : esc(money(chargeOf({ ...l, cancelled: true, cancelPct: feeNow(l) })))}</span></div>
+      <p class="small muted">${esc(policyText(policy()))}${l.paidMethod === 'package' ? '' : ' The charge goes on your bill.'}</p>`
+      : l.paidMethod === 'package' ? '<p class="small muted">Free to cancel. Your package lesson goes back to you.</p>' : '<p class="small muted">Free to cancel. It comes off your bill.</p>'}
   </section>
   <section class="stack"><h2 class="label">Reason</h2>
     <div class="chips" role="group" aria-label="Reason for cancelling">${CUSTOMER_REASONS.map(r => `<button class="chip" aria-pressed="${st.cancelReason === r}" data-act="reason" data-r="${esc(r)}">${esc(r)}</button>`).join('')}</div></section>
@@ -313,7 +340,7 @@ function cancelConfirmScreen() {
 }
 
 function doneScreen() {
-  const s = st.settings, rate = money(st.link.rate), m = st.lastMethod;
+  const s = st.settings, rate = money(price()), m = st.lastMethod;
   const when = `${fmtDate(st.date)} · ${fmtTime(st.time)}`;
   let payPart = '';
   if (m === 'package') {
@@ -321,7 +348,7 @@ function doneScreen() {
   } else if (m === 'bill') {
     payPart = `<p>Added to your <b>${esc(fmtDate(st.date, 'month').split(' ')[0])} bill</b>. Nothing to pay today.</p><p class="small muted">KJ sends one bill for the month. You can see it, and pay it, from this page anytime.</p>`;
   } else if (m === 'venmo') {
-    const href = venmoHref(s.venmoHandle, st.link.rate, `Coach KJ – ${st.lesson.name} ${fmtDate(st.date, 'md')} ${fmtTime(st.time)}`);
+    const href = venmoHref(s.venmoHandle, price(), `Coach KJ – ${st.lesson.name} ${fmtDate(st.date, 'md')} ${fmtTime(st.time)}`);
     payPart = `<a class="btn btn-ball" href="${esc(href)}">Open Venmo · pay ${rate}</a><p class="small muted">Sends to @${esc(venmoHandle(s.venmoHandle))}. KJ confirms it and marks you paid.</p>`;
   } else if (m === 'cash') {
     payPart = `<p>Bring <b>${rate}</b> in cash to your lesson.</p>`;
@@ -340,7 +367,7 @@ function doneScreen() {
   <button class="btn btn-line" data-act="ics">${ICON.cal}Add to my calendar</button>
   <p class="center small muted" style="margin-top:-8px">Your phone will remind you the day before and 1 hour before.</p>
   <button class="btn btn-line" data-act="home">See my lessons</button>
-  <p class="center small muted">Need to change it? Move or cancel from this link up to 24 hours before.</p>
+  <p class="center small muted">${esc(policyText(policy()))}</p>
 </main>`;
 }
 
@@ -440,7 +467,7 @@ async function doMove() {
     console.error(e);
     st.busy = false;
     if (e && e.code === 'permission-denied') {
-      if (hoursUntil(st.moving.date, st.moving.time) <= 24) { st.error = 'This lesson is less than 24 hours away now. Please text KJ to move it.'; render(); }
+      if (feeNow(st.moving)) { st.error = `Moving online is free only up to ${freeUntil(policy())} hours before. Please text KJ to move it.`; render(); }
       else { st.step = 'pick'; await retakeTime('Sorry, that time was just taken. Please pick another.'); }
     } else { st.error = 'Couldn’t move your lesson. Please try again, or text KJ.'; render(); }
   }
@@ -450,8 +477,9 @@ async function doCancel() {
   if (st.busy || !st.cancelling) return;
   st.busy = true; st.error = ''; render();
   try {
-    const l = st.cancelling;
-    await api.cancelLesson(token, st.link, l, st.cancelReason);
+    const l = st.cancelling, pct = feeNow(l);
+    if (pct) await api.lateCancelLesson(token, st.link, l, st.cancelReason, pct);
+    else await api.cancelLesson(token, st.link, l, st.cancelReason);
     st.cancelling = null; await refreshMine();
     st.busy = false; st.flash = `Your ${fmtDate(l.date)} lesson is cancelled.`; go('home');
   } catch (e) {
