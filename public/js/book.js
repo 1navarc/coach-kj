@@ -3,14 +3,14 @@ import { getApi, isDemo } from './data.js';
 import {
   esc, heroHTML, barHTML, coachCardHTML, ICON, lessonById, todayStr, nowHM, addDays, dowOf, monthStart, addMonths, daysInMonth,
   fmtDate, fmtTime, endTime, slotKey, money, smsHref, venmoHref, venmoHandle, icsText, downloadFile, hoursUntil,
-  fmtStamp, eventText, withBalances
+  fmtStamp, eventText, withBalances, blockTimes
 } from './common.js';
 
 const app = document.getElementById('app');
 const token = decodeURIComponent((location.pathname.match(/\/c\/([^/?#]+)/) || [])[1] || new URLSearchParams(location.search).get('t') || '');
 const st = {
   step: 'loading', settings: null, link: null, lesson: null, lessons: [], history: [], showAll: false, month: null, date: null, time: null, method: 'venmo',
-  taken: new Set(), busy: false, error: '', flash: '', moving: null, cancelling: null, lastMethod: null
+  taken: new Set(), owners: {}, busy: false, error: '', flash: '', moving: null, cancelling: null, lastMethod: null
 };
 let api;
 
@@ -65,27 +65,38 @@ const upcoming = () => st.lessons.filter(l => l.date >= todayStr() && hoursUntil
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 // ---------- availability ----------
+// Lessons can start every 15 minutes inside KJ's teaching hours, as long as the whole
+// lesson fits in those hours and doesn't overlap anything already booked or blocked.
+const lessonMinutes = () => Number(st.moving ? st.moving.minutes : st.lesson.minutes) || 60;
+function isTaken(ds, t) { const k = slotKey(ds, t); return st.taken.has(k) && !(st.moving && st.owners[k] === st.moving.id); }
 function times(ds) {
   const today = todayStr();
   if (ds < today || ds > addDays(today, 60)) return null;
-  if (st.settings.blockedDays.includes(ds)) return [];
-  const now = nowHM();
-  return (st.settings.availability[String(dowOf(ds))] || []).slice().sort()
-    .map(t => ({ t, taken: st.taken.has(slotKey(ds, t)) || (ds === today && t <= now) }));
+  const hours = new Set(st.settings.blockedDays.includes(ds) ? [] : (st.settings.availability[String(dowOf(ds))] || []).map(h => h.slice(0, 2)));
+  const out = [];
+  if (!hours.size) return out;
+  const mins = lessonMinutes(), now = nowHM();
+  [...hours].sort().forEach(h => ['00', '15', '30', '45'].forEach(q => {
+    const t = `${h}:${q}`;
+    if (ds === today && t <= now) return;
+    out.hasHours = true; // still time left that day (so a full day shows as "fully booked", a finished one doesn't)
+    if (blockTimes(t, mins).every(b => hours.has(b.slice(0, 2)) && !isTaken(ds, b))) out.push({ t, taken: false });
+  }));
+  return out;
 }
-function hasOpening(ds) { const l = times(ds); return !!(l && l.some(x => !x.taken)); }
+function hasOpening(ds) { const l = times(ds); return !!(l && l.length); }
 
 async function loadMonth(m) {
   st.month = m;
   const to = addDays(m, daysInMonth(m) - 1);
   const slots = await api.getSlots(m, to);
-  slots.forEach(s => st.taken.add(slotKey(s.date, s.time)));
+  slots.forEach(s => { const k = slotKey(s.date, s.time); st.taken.add(k); if (s.bookingId) st.owners[k] = s.bookingId; });
 }
 
 async function startPicking() {
   st.step = 'pick'; st.error = ''; st.busy = true; st.date = null; st.time = null; render(); window.scrollTo(0, 0);
   try {
-    st.taken = new Set();
+    st.taken = new Set(); st.owners = {};
     const today = todayStr();
     await loadMonth(monthStart(today));
     for (let i = 0; i <= 60; i++) { const d = addDays(today, i); if (d.slice(0, 7) !== st.month.slice(0, 7)) break; if (hasOpening(d)) { st.date = d; break; } }
@@ -114,7 +125,7 @@ function lessonRow(l) {
       : (textKJ('Text KJ to cancel', 'btn btn-line btn-sm', `Hi KJ, I need to cancel my ${fmtDate(l.date, 'md')} lesson.`) || '<span class="small muted" style="align-self:center">Paid · text KJ to cancel</span>')}</div>`;
   const pay = l.status !== 'paid' && l.method === 'venmo' && st.settings.venmoHandle
     ? `<a class="btn btn-blue btn-sm" href="${esc(venmoHref(st.settings.venmoHandle, l.rate, `Coach KJ – ${l.lessonName} ${fmtDate(l.date, 'md')} ${fmtTime(l.time)}`))}">Pay ${esc(money(l.rate))} in Venmo</a>` : '';
-  return `<div class="lesson"><div class="item-top"><div class="stack-sm"><b>${esc(fmtDate(l.date))} · ${esc(fmtTime(l.time))}</b>
+  return `<div class="lesson"><div class="item-top"><div class="stack-sm"><b>${esc(fmtDate(l.date))} · ${esc(fmtTime(l.time))}–${esc(fmtTime(endTime(l.time, l.minutes)))}</b>
     <span class="small muted">${esc(l.lessonName)} · ${esc(l.minutes)} min</span></div>${lessonTag(l)}</div>${pay}${actions}
     <button class="link-btn calbtn" data-act="icsLesson" data-id="${esc(l.id)}">${ICON.cal}Add to my calendar (with reminders)</button></div>`;
 }
@@ -155,8 +166,8 @@ function pickScreen() {
   for (let d = 1; d <= n; d++) {
     const ds = addDays(m, d - 1);
     const list = times(ds);
-    const open = !!(list && list.some(x => !x.taken));
-    const full = !!(list && list.length && !open);
+    const open = !!(list && list.length);
+    const full = !!(list && list.hasHours && !open);
     if (ds === st.date) cells += `<div class="day"><button aria-pressed="true" aria-label="${esc(fmtDate(ds, 'long'))}, selected">${d}<span class="dot"></span></button></div>`;
     else if (open) cells += `<div class="day"><button aria-pressed="false" data-act="day" data-d="${ds}" aria-label="${esc(fmtDate(ds, 'long'))}, has openings">${d}<span class="dot"></span></button></div>`;
     else cells += `<div class="day"><span class="off${full ? ' full' : ''}" ${full ? `aria-label="${esc(fmtDate(ds, 'long'))}, fully booked"` : ''}>${d}</span></div>`;
@@ -184,12 +195,12 @@ function pickScreen() {
   </section>
   ${st.date && !st.busy ? `<section class="stack">
     <h2 class="label">Times on ${esc(fmtDate(st.date))}</h2>
-    ${slots ? `<div class="slots">${slots}</div>` : '<p class="empty">No times this day.</p>'}
+    ${slots ? `<div class="slots q">${slots}</div>` : '<p class="empty">No times this day.</p>'}
   </section>` : ''}
   ${!st.busy && !st.date ? `<p class="empty">No open times right now. ${textKJ('Text KJ', 'link-btn')}</p>` : ''}
   <section class="card">
     <div class="stack-sm"><p class="label">${mv ? 'New time' : 'Your lesson'}</p><p class="h3">${esc(mv ? mv.lessonName : st.lesson.name)} · ${esc(mv ? mv.minutes : st.lesson.minutes)} min</p>
-      <p class="muted">${ready ? `${esc(fmtDate(st.date))} · ${esc(fmtTime(st.time))}` : 'Pick a day and time'}</p></div>
+      <p class="muted">${ready ? `${esc(fmtDate(st.date))} · ${esc(fmtTime(st.time))}–${esc(fmtTime(endTime(st.time, lessonMinutes())))}` : 'Pick a day and time'}</p></div>
     <button class="btn btn-ball" data-act="${mv ? 'toMove' : 'toPay'}" ${ready ? '' : 'disabled'}>${mv ? 'Review the move' : 'Continue to payment'} ${ICON.arrow}</button>
   </section>
 </main>`;

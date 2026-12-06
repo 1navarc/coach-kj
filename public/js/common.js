@@ -19,8 +19,8 @@ export const DEFAULT_SETTINGS = {
     { id: 'clinic', name: 'Group clinic', minutes: 90 }
   ],
   availability: {
-    '0': [], '1': WEEKDAY_HOURS, '2': WEEKDAY_HOURS, '3': WEEKDAY_HOURS,
-    '4': WEEKDAY_HOURS, '5': WEEKDAY_HOURS, '6': ['07:00', '08:00', '09:00', '10:00']
+    '1': WEEKDAY_HOURS, '2': WEEKDAY_HOURS, '3': WEEKDAY_HOURS,
+    '4': WEEKDAY_HOURS, '5': WEEKDAY_HOURS, '6': ['07:00', '08:00', '09:00', '10:00'], '0': ['08:00', '09:00', '10:00']
   },
   blockedDays: []
 };
@@ -79,6 +79,23 @@ export function endTime(hm, minutes) {
   return `${String(Math.floor(t / 60) % 24).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
 }
 export function slotKey(date, time) { return `${date}_${time.replace(':', '')}`; }
+// Lessons start on any quarter hour. A lesson holds every 15-minute block it covers, so two lessons can't overlap.
+export function blockTimes(time, minutes) {
+  const [h, m] = time.split(':').map(Number);
+  const start = h * 60 + m, n = Math.max(1, Math.ceil((Number(minutes) || 60) / 15));
+  return Array.from({ length: n }, (_, i) => { const t = start + i * 15; return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; });
+}
+export function blockIds(date, time, minutes) { return blockTimes(time, minutes).map(t => slotKey(date, t)); }
+// The same blocks as keys in a day's schedule record, e.g. ['0830', '0845', ...].
+export function blockKeys(time, minutes) { return blockTimes(time, minutes).map(t => t.replace(':', '')); }
+// A day's schedule record {date, blocks: {'0830': bookingId | 'blocked'}} as a flat list of taken 15-minute blocks.
+export function flatDays(days) {
+  const out = [];
+  days.forEach(d => Object.entries(d.blocks || {}).forEach(([k, v]) => out.push({
+    date: d.date, time: `${k.slice(0, 2)}:${k.slice(2)}`, ...(v === 'blocked' ? { blocked: true } : { bookingId: v })
+  })));
+  return out;
+}
 // The real moment a lesson starts (Hawaii is UTC-10 all year).
 export function startAtDate(date, time) {
   const [y, m, d] = date.split('-').map(Number);

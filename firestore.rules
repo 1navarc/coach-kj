@@ -1,9 +1,11 @@
 rules_version = '2';
 // Coach KJ Tennis Pro security rules.
-// - The first Google account to claim admin/owner is the coach; only it can read customers, bookings and packages.
-// - Customers have no login. Their private link token lets them book at the rate KJ set, see their own lessons
-//   (links/{token}/lessons), move or cancel them more than 24 hours ahead, and use prepaid package lessons.
-// - Each time slot can only be taken once. All times are Hawaii time (UTC-10, no daylight saving).
+// - The first Google account to claim admin/owner is the coach; only it can read customers, bookings, packages and the log.
+// - Customers have no login. Their private link token lets them book at the rate KJ set, see their own lessons and
+//   account history, move or cancel lessons more than 24 hours ahead, and use prepaid package lessons.
+// - Lessons start on any quarter hour. Each day's schedule (days/{date}) records which booking holds each 15-minute
+//   block, so two lessons can never overlap. All times are Hawaii time (UTC-10, no daylight saving).
+// - Each check below reads as few documents as possible: Firestore allows at most 20 reads per save.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -13,11 +15,10 @@ service cloud.firestore {
       return signedIn() && exists(ownerDoc()) && get(ownerDoc()).data.uid == request.auth.uid;
     }
     function bookingPath(id) { return /databases/$(database)/documents/bookings/$(id); }
-    function slotPath(id) { return /databases/$(database)/documents/slots/$(id); }
+    function dayPath(date) { return /databases/$(database)/documents/days/$(date); }
     function linkPath(token) { return /databases/$(database)/documents/links/$(token); }
     function mirrorPath(token, id) { return /databases/$(database)/documents/links/$(token)/lessons/$(id); }
 
-    function slotIdFor(date, time) { return date + '_' + time.replace(':', ''); }
     function okDate(d) { return d is string && d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'); }
     function okTime(t) { return t is string && t.matches('^[0-9]{2}:[0-9]{2}$'); }
     // Lesson start as a real timestamp: local Hawaii time + 10 hours = UTC.
@@ -28,6 +29,17 @@ service cloud.firestore {
         + duration.value(int(t[0]) + 10, 'h') + duration.value(int(t[1]), 'm');
     }
     function moreThanADayAway(start) { return request.time < start - duration.value(24, 'h'); }
+
+    // A lesson's 15-minute blocks (e.g. ['0830', '0845', ...]) start at its start time and cover its length.
+    function okBlocks(b) {
+      return b.blocks is list && b.blocks.size() >= 1 && b.blocks.size() <= 16
+        && b.blocks[0] == b.time.replace(':', '')
+        && b.blocks.size() * 15 >= b.minutes && (b.blocks.size() - 1) * 15 < b.minutes;
+    }
+    // After the save, that day's schedule shows this booking holding its first and last blocks.
+    function dayHolds(day, b, id) {
+      return day.blocks.get(b.blocks[0], '') == id && day.blocks.get(b.blocks[b.blocks.size() - 1], '') == id;
+    }
 
     match /admin/owner {
       allow read: if signedIn();
@@ -50,6 +62,35 @@ service cloud.firestore {
     match /packages/{id} {
       allow read, write: if isCoach();
     }
+
+    // Older per-time records, kept only until the coach page moves them into days/.
+    match /slots/{slotId} {
+      allow read: if true;
+      allow write: if isCoach();
+    }
+
+    // ----- Each day's schedule: which booking (or 'blocked') holds each 15-minute block. No names in here. -----
+    match /days/{date} {
+      allow read: if true;
+      allow create: if isCoach() || dayChangeOk(date, {}, request.resource.data);
+      allow update: if isCoach() || dayChangeOk(date, resource.data.get('blocks', {}), request.resource.data);
+      allow delete: if isCoach();
+    }
+    // A customer may only add the blocks their booking gained and remove the ones it gave up, in the same save as
+    // the booking change itself. A block someone else holds can't be taken over (that would be a changed key).
+    function dayChangeOk(date, before, n) {
+      let bid = n.get('lastBooking', '');
+      let p = bookingPath(bid);
+      let oldSet = blockSetOn(exists(p) ? get(p).data : null, date);
+      let newSet = blockSetOn(existsAfter(p) ? getAfter(p).data : null, date);
+      let d = n.blocks.diff(before);
+      return n.keys().hasOnly(['date', 'blocks', 'lastBooking']) && n.date == date && bid is string && bid != ''
+        && n.blocks is map
+        && d.changedKeys().size() == 0
+        && d.addedKeys().hasAll(newSet.difference(oldSet)) && d.addedKeys().hasOnly(newSet.difference(oldSet))
+        && d.removedKeys().hasOnly(oldSet.difference(newSet));
+    }
+    function blockSetOn(b, date) { return b != null && b.date == date ? b.get('blocks', []).toSet() : [].toSet(); }
 
     // links/{token}: readable only by someone who already knows the exact token.
     match /links/{token} {
@@ -74,19 +115,13 @@ service cloud.firestore {
       return after.diff(before).affectedKeys().hasOnly(['credits', 'lastCreditBooking'])
         && bid is string && bid != ''
         && (
-          (after.credits == was - 1 && was > 0
-            && !exists(bookingPath(bid))
-            && existsAfter(bookingPath(bid))
-            && getAfter(bookingPath(bid)).data.token == token
-            && getAfter(bookingPath(bid)).data.get('paidMethod', null) == 'package')
+          (after.credits == was - 1 && was > 0 && newPackageBooking(getAfter(bookingPath(bid)).data, token))
           ||
-          (after.credits == was + 1
-            && exists(bookingPath(bid))
-            && get(bookingPath(bid)).data.token == token
-            && get(bookingPath(bid)).data.get('paidMethod', null) == 'package'
-            && !existsAfter(bookingPath(bid)))
+          (after.credits == was + 1 && !existsAfter(bookingPath(bid)) && packageBooking(get(bookingPath(bid)).data, token))
         );
     }
+    function packageBooking(b, token) { return b.token == token && b.get('paidMethod', null) == 'package'; }
+    function newPackageBooking(b, token) { return b.createdAt == request.time && packageBooking(b, token); }
 
     function mirrorMatches(token, bid, m) {
       let b = getAfter(bookingPath(bid)).data;
@@ -96,26 +131,6 @@ service cloud.firestore {
         && m.status == b.status && m.lessonName == b.lessonName && m.minutes == b.minutes
         && m.get('paidOn', null) == b.get('paidOn', null)
         && m.get('paidMethod', null) == b.get('paidMethod', null);
-    }
-
-    // slots/{YYYY-MM-DD_HHMM}: which times are taken. No names in here.
-    match /slots/{slotId} {
-      allow read: if true;
-      // Creating only works if the slot is free (an existing slot would be an update).
-      allow create: if isCoach() || (
-        request.resource.data.keys().hasOnly(['date', 'time', 'bookingId'])
-        && okDate(request.resource.data.date)
-        && okTime(request.resource.data.time)
-        && slotId == slotIdFor(request.resource.data.date, request.resource.data.time)
-        && getAfter(bookingPath(request.resource.data.bookingId)).data.slotId == slotId
-      );
-      allow update: if isCoach();
-      // A customer can free a slot only once its booking has moved away or been cancelled.
-      allow delete: if isCoach() || (
-        resource.data.get('bookingId', null) is string
-        && (!existsAfter(bookingPath(resource.data.bookingId))
-            || getAfter(bookingPath(resource.data.bookingId)).data.slotId != slotId)
-      );
     }
 
     match /bookings/{id} {
@@ -129,23 +144,51 @@ service cloud.firestore {
       let b = request.resource.data;
       let link = get(linkPath(b.token)).data;
       return b.keys().hasOnly(['token', 'customerId', 'name', 'lessonTypeId', 'lessonName', 'minutes', 'date', 'time',
-                               'rate', 'method', 'status', 'slotId', 'startAt', 'createdAt', 'createdBy', 'paidOn', 'paidMethod', 'paidAt'])
+                               'rate', 'method', 'status', 'blocks', 'startAt', 'createdAt', 'createdBy', 'paidOn', 'paidMethod', 'paidAt'])
         && b.token is string && okDate(b.date) && okTime(b.time)
         && link.rate == b.rate
         && link.customerId == b.customerId
         && b.createdBy == 'customer'
         && b.createdAt == request.time
-        && b.slotId == slotIdFor(b.date, b.time)
         && b.startAt == startOf(b.date, b.time)
         && b.startAt > request.time
-        && getAfter(slotPath(b.slotId)).data.bookingId == id
+        && b.minutes is int && b.minutes >= 15 && b.minutes <= 240
+        && okBlocks(b)
+        && dayHolds(getAfter(dayPath(b.date)).data, b, id)
         && (b.method == 'package'
           ? (b.status == 'paid' && b.paidMethod == 'package' && b.paidOn is string && b.paidAt == request.time
              && link.get('credits', 0) > 0
-             && getAfter(linkPath(b.token)).data.credits == link.get('credits', 0) - 1
-             && getAfter(linkPath(b.token)).data.lastCreditBooking == id)
+             && creditTaken(getAfter(linkPath(b.token)).data, link.get('credits', 0), id))
           : (b.method in ['venmo', 'cash', 'check'] && b.status == 'unpaid'
              && b.get('paidOn', null) == null && b.get('paidMethod', null) == null && b.get('paidAt', null) == null));
+    }
+    function creditTaken(after, was, id) { return after.credits == was - 1 && after.lastCreditBooking == id; }
+
+    // Move: only the date/time/blocks change, the old time must be more than 24 hours away,
+    // and the new blocks must be free (claimed in the same save).
+    function validCustomerMove(id) {
+      let b = resource.data;
+      let n = request.resource.data;
+      return n.diff(b).affectedKeys().hasOnly(['date', 'time', 'blocks', 'startAt', 'movedAt'])
+        && okDate(n.date) && okTime(n.time)
+        && moreThanADayAway(b.startAt)
+        && n.startAt == startOf(n.date, n.time)
+        && n.startAt > request.time
+        && n.movedAt == request.time
+        && okBlocks(n)
+        && dayHolds(getAfter(dayPath(n.date)).data, n, id)
+        && mirrorAt(getAfter(mirrorPath(b.token, id)).data, n);
+    }
+    function mirrorAt(m, n) { return m.date == n.date && m.time == n.time; }
+
+    // Cancel: more than 24 hours away, and either not paid yet or paid with a package (which is refunded).
+    function validCustomerCancel(id) {
+      let b = resource.data;
+      return moreThanADayAway(b.startAt)
+        && !existsAfter(mirrorPath(b.token, id))
+        && (b.get('paidMethod', null) == 'package'
+          ? (getAfter(linkPath(b.token)).data.credits == get(linkPath(b.token)).data.get('credits', 0) + 1)
+          : b.status == 'unpaid');
     }
 
     // ----- Activity log: append-only, time-stamped by the server. Nobody can edit or delete an entry. -----
@@ -164,7 +207,7 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Customers can only log what they actually did in the same write: book, move or cancel their own lesson.
+    // Customers can only log what they actually did in the same save: book, move or cancel their own lesson.
     function validCustomerEvent() {
       let e = request.resource.data;
       let p = bookingPath(e.bookingId);
@@ -174,48 +217,18 @@ service cloud.firestore {
         && e.token is string && e.bookingId is string
         && e.get('name', '') is string && e.get('name', '').size() <= 80
         && e.get('lessonName', '') is string && e.get('lessonName', '').size() <= 80
-        && (
-          (e.type == 'booked' && !exists(p) && existsAfter(p)
-            && getAfter(p).data.token == e.token && getAfter(p).data.customerId == e.customerId
-            && getAfter(p).data.date == e.date && getAfter(p).data.time == e.time
-            && getAfter(p).data.method == e.method && getAfter(p).data.rate == e.rate)
-          ||
-          (e.type == 'moved' && exists(p) && existsAfter(p)
-            && get(p).data.token == e.token && get(p).data.customerId == e.customerId
-            && get(p).data.date == e.fromDate && get(p).data.time == e.fromTime
-            && getAfter(p).data.date == e.date && getAfter(p).data.time == e.time)
-          ||
-          (e.type == 'cancelled' && exists(p) && !existsAfter(p)
-            && get(p).data.token == e.token && get(p).data.customerId == e.customerId
-            && get(p).data.date == e.date && get(p).data.time == e.time && get(p).data.method == e.method)
-        );
+        && (e.type == 'booked' ? bookedMatches(e, getAfter(p).data)
+          : e.type == 'moved' ? movedMatches(e, get(p).data, getAfter(p).data)
+          : e.type == 'cancelled' ? (!existsAfter(p) && cancelledMatches(e, get(p).data))
+          : false);
     }
-
-    // Move: only the date/time can change, the old time must be more than 24 hours away,
-    // and the new slot must be free (created in the same write).
-    function validCustomerMove(id) {
-      let b = resource.data;
-      let n = request.resource.data;
-      return n.diff(b).affectedKeys().hasOnly(['date', 'time', 'slotId', 'startAt', 'movedAt'])
-        && okDate(n.date) && okTime(n.time)
-        && moreThanADayAway(b.startAt)
-        && n.slotId == slotIdFor(n.date, n.time)
-        && n.startAt == startOf(n.date, n.time)
-        && n.startAt > request.time
-        && n.movedAt == request.time
-        && getAfter(slotPath(n.slotId)).data.bookingId == id
-        && getAfter(mirrorPath(b.token, id)).data.date == n.date
-        && getAfter(mirrorPath(b.token, id)).data.time == n.time;
-    }
-
-    // Cancel: more than 24 hours away, and either not paid yet or paid with a package (which is refunded).
-    function validCustomerCancel(id) {
-      let b = resource.data;
-      return moreThanADayAway(b.startAt)
-        && !existsAfter(mirrorPath(b.token, id))
-        && (b.get('paidMethod', null) == 'package'
-          ? (getAfter(linkPath(b.token)).data.credits == get(linkPath(b.token)).data.get('credits', 0) + 1)
-          : b.status == 'unpaid');
+    function sameCustomer(e, b) { return b.token == e.token && b.customerId == e.customerId; }
+    function sameLesson(e, b) { return sameCustomer(e, b) && b.date == e.date && b.time == e.time; }
+    function cancelledMatches(e, b) { return sameLesson(e, b) && b.method == e.method; }
+    function bookedMatches(e, b) { return b.createdAt == request.time && sameLesson(e, b) && b.method == e.method && b.rate == e.rate; }
+    function movedMatches(e, before, after) {
+      return sameCustomer(e, before) && before.date == e.fromDate && before.time == e.fromTime
+        && after.date == e.date && after.time == e.time;
     }
   }
 }

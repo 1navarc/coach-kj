@@ -2,7 +2,7 @@
 import { getApi, isDemo } from './data.js';
 import {
   esc, barHTML, ICON, lessonById, todayStr, addDays, dowOf, weekStart, fmtDate, fmtTime, money, firstName, initials,
-  smsHref, linkUrl, copyText, toast, venmoHandle, DOW, DOW_LONG, fmtStamp, eventText, withBalances, hoursUntil
+  smsHref, linkUrl, copyText, toast, venmoHandle, DOW, DOW_LONG, fmtStamp, eventText, withBalances, hoursUntil, blockTimes, endTime
 } from './common.js';
 
 const app = document.getElementById('app');
@@ -46,6 +46,8 @@ function startData() {
   subs.customers = api.watchCustomers(c => { st.customers = c; render(); }, fail);
   subs.unpaid = api.watchUnpaid(b => { st.unpaid = b; render(); }, fail);
   subs.links = api.watchLinks(l => { st.links = Object.fromEntries(l.map(x => [x.id, x])); render(); }, fail);
+  // Bring any older bookings into the 15-minute schedule (runs quietly, once per visit).
+  api.syncDays().catch(e => console.error('sync', e));
   subWeek();
 }
 function subWeek() {
@@ -153,15 +155,16 @@ function schedTab() {
   }).join('');
   const dayB = st.bookings.filter(b => b.date === st.day).sort(byDateTime);
   const blocked = new Set(st.slots.filter(x => x.date === st.day && x.blocked).map(x => x.time));
+  const busy = new Set(dayB.flatMap(b => blockTimes(b.time, b.minutes)));
   const dayBlocked = s.blockedDays.includes(st.day);
-  const avail = s.availability[String(dowOf(st.day))] || [];
-  const timesAll = [...new Set([...avail, ...dayB.map(b => b.time), ...blocked])].sort();
+  const avail = (s.availability[String(dowOf(st.day))] || []).map(h => h.slice(0, 2) + ':00');
+  const timesAll = [...new Set([...avail, ...dayB.map(b => b.time), ...[...blocked].filter(t => t.endsWith(':00'))])].sort();
   const rows = timesAll.map(t => {
     const bs = dayB.filter(b => b.time === t);
-    let body;
+    let body, label = t;
     if (bs.length) {
       body = bs.map(b => `<div class="booked"><div class="stack-sm"><span class="who">${esc(nameOf(b, map))}</span>
-        <span class="what">${esc(b.lessonName || 'Lesson')} · ${esc(money(b.rate))}${b.createdBy === 'customer' ? ' · booked online' : ''}</span>
+        <span class="what">${esc(fmtTime(b.time))}–${esc(fmtTime(endTime(b.time, b.minutes)))} · ${esc(b.lessonName || 'Lesson')} · ${esc(money(b.rate))}${b.createdBy === 'customer' ? ' · booked online' : ''}</span>
         ${b.createdAt ? `<span class="what" style="font-size:12px">Booked ${esc(fmtStamp(b.createdAt))}${b.movedAt ? ` · moved ${esc(fmtStamp(b.movedAt))}` : ''}</span>` : ''}</div>
         <div class="row between">${payTag(b)}<button class="btn btn-line btn-sm btn-auto" data-act="cancelBk" data-id="${esc(b.id)}">Cancel</button></div></div>`).join('')
         + `<button class="link-btn" style="align-self:flex-start;padding:4px 0" data-act="add" data-t="${t}">+ Add another player</button>`;
@@ -170,10 +173,22 @@ function schedTab() {
     } else if (dayBlocked) {
       body = `<span class="blockedrow">Day blocked</span>`;
     } else {
-      body = `<div class="row" style="gap:8px"><button class="open" data-act="add" data-t="${t}">${ICON.plus}Open — add</button>
-        <button class="mini" data-act="block" data-t="${t}" aria-label="Block ${esc(fmtTime(t))}">Block</button></div>`;
+      const quarters = blockTimes(t, 60);
+      const free = quarters.filter(q => !busy.has(q) && !blocked.has(q));
+      if (!free.length) return '';
+      if (free.length === 4) {
+        body = `<div class="row" style="gap:8px"><button class="open" data-act="add" data-t="${t}">${ICON.plus}Open — add</button>
+          <button class="mini" data-act="block" data-t="${t}" aria-label="Block ${esc(fmtTime(t))}">Block</button></div>`;
+      } else {
+        // Part of this hour is taken by a lesson: show the open stretch, e.g. 10:30–11:00.
+        const start = free[0], i = quarters.indexOf(start);
+        let j = i; while (j + 1 < 4 && free.includes(quarters[j + 1])) j++;
+        const end = endTime(quarters[j], 15);
+        label = start;
+        body = `<button class="open" data-act="add" data-t="${start}">${ICON.plus}Open ${esc(fmtTime(start))}–${esc(fmtTime(end))} — add</button>`;
+      }
     }
-    return `<div class="ag-row"><span class="ag-time">${esc(fmtTime(t))}</span><div class="ag-body">${body}</div></div>`;
+    return `<div class="ag-row"><span class="ag-time">${esc(fmtTime(label))}</span><div class="ag-body">${body}</div></div>`;
   }).join('');
   const n = dayB.length;
   return `<main class="main">
@@ -237,7 +252,7 @@ function setTab() {
       <textarea id="set-bio" data-bind="bio" rows="3" placeholder="A line or two about your lessons">${esc(d.bio)}</textarea></div>
   </section>
   <section class="card">
-    <div class="stack-sm"><h2 class="h3">When customers can book</h2><p class="small muted">Tap the hours you teach each day.</p></div>
+    <div class="stack-sm"><h2 class="h3">When customers can book</h2><p class="small muted">Tap the hours you teach each day. Customers can start a lesson every 15 minutes inside these hours, as long as it ends in time.</p></div>
     ${avail}
   </section>
   <section class="card">
@@ -470,29 +485,47 @@ function addLessonSheet(time) {
       <div class="field"><label for="a-date">Date</label><input id="a-date" name="date" type="date" required value="${esc(st.day)}"></div>
       <div class="field"><label for="a-time">Time</label><input id="a-time" name="time" type="time" required step="900" value="${esc(time || '09:00')}"></div>
     </div>
+    <div class="field"><label for="a-type">Lesson</label><select id="a-type" name="lessonTypeId">${lessonOptions(c0.lessonTypeId)}</select></div>
     <div class="grid2">
-      <div class="field"><label for="a-type">Lesson</label><select id="a-type" name="lessonTypeId">${lessonOptions(c0.lessonTypeId)}</select></div>
+      <div class="field"><label for="a-min">Length (minutes)</label><input id="a-min" name="minutes" inputmode="numeric" required value="${esc(lessonById(st.settings, c0.lessonTypeId).minutes)}"></div>
       <div class="field"><label for="a-rate">Rate ($)</label><input id="a-rate" name="rate" inputmode="decimal" required value="${esc(c0.rate)}"></div>
     </div>
-    <div class="field"><label for="a-method">Paying by</label><select id="a-method" name="method">${methodOptions(c0)}</select></div>
+    <p class="small muted" data-ends></p>
+    <div class="grid2">
+      <div class="field"><label for="a-method">Paying by</label><select id="a-method" name="method">${methodOptions(c0)}</select></div>
+      <div class="field"><label for="a-rep">Repeat</label><select id="a-rep" name="repeat"><option value="1">Just this once</option>
+        <option value="4">Weekly · 4 weeks</option><option value="8">Weekly · 8 weeks</option><option value="12">Weekly · 12 weeks</option></select></div>
+    </div>
     <button type="submit" class="btn btn-ball">Add to schedule</button>
     <button type="button" class="link-btn" data-act="closeSheet">Cancel</button>`, async form => {
     const c = custs.find(x => x.id === form.customerId.value);
     const l = lessonById(st.settings, form.lessonTypeId.value);
     const date = form.date.value, t = form.time.value, rate = Number(String(form.rate.value).replace(/[$,\s]/g, ''));
-    if (!date || !t || !(rate >= 0)) { toast('Check the date, time and rate.'); form.querySelector('[type=submit]').disabled = false; return; }
-    await api.addBookingAsCoach({ token: c.token || '', customerId: c.id, name: firstName(c.name), lessonTypeId: l.id, lessonName: l.name,
-      minutes: Number(l.minutes) || 60, date, time: t.slice(0, 5), rate, method: form.method.value });
+    const minutes = Math.round(Number(form.minutes.value)), weeks = Number(form.repeat.value) || 1, method = form.method.value;
+    const retry = msg => { toast(msg); form.querySelector('[type=submit]').disabled = false; };
+    if (!date || !t || !(rate >= 0)) return retry('Check the date, time and rate.');
+    if (!(minutes >= 15 && minutes <= 240)) return retry('Length should be 15 to 240 minutes.');
+    if (method === 'package' && weeks > creditsOf(c)) return retry(`${firstName(c.name)} only has ${plural(creditsOf(c), 'package lesson')} left.`);
+    for (let i = 0; i < weeks; i++) {
+      await api.addBookingAsCoach({ token: c.token || '', customerId: c.id, name: firstName(c.name), lessonTypeId: l.id, lessonName: l.name,
+        minutes, date: addDays(date, 7 * i), time: t.slice(0, 5), rate, method });
+    }
     closeSheet();
     st.day = date;
     if (weekStart(date) !== st.week) { st.week = weekStart(date); subWeek(); }
-    st.tab = 'sched'; render(); toast('Lesson added.');
+    st.tab = 'sched'; render();
+    toast(weeks > 1 ? `Added ${weeks} weekly lessons, ${fmtTime(t.slice(0, 5))}–${fmtTime(endTime(t.slice(0, 5), minutes))}.` : 'Lesson added.');
   }, (form, e) => {
     if (e.target.name === 'customerId') {
       const c = custs.find(x => x.id === form.customerId.value);
-      if (c) { form.rate.value = c.rate; form.lessonTypeId.value = c.lessonTypeId; form.method.innerHTML = methodOptions(c); }
+      if (c) { form.rate.value = c.rate; form.lessonTypeId.value = c.lessonTypeId; form.method.innerHTML = methodOptions(c); form.minutes.value = lessonById(st.settings, c.lessonTypeId).minutes; }
     }
+    if (e.target.name === 'lessonTypeId') form.minutes.value = lessonById(st.settings, form.lessonTypeId.value).minutes;
+    const ends = form.querySelector('[data-ends]'), m = Math.round(Number(form.minutes.value));
+    if (ends && form.time.value && m > 0) ends.textContent = `${fmtTime(form.time.value.slice(0, 5))} to ${fmtTime(endTime(form.time.value.slice(0, 5), m))}`;
   });
+  const f = sheetRoot.querySelector('form');
+  f.dispatchEvent(new Event('change'));
 }
 
 // ---------- events ----------

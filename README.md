@@ -3,11 +3,13 @@
 Phone-first booking site for Coach KJ, on Firebase Hosting and Firestore. Plain HTML, CSS and JS with no build step.
 
 ## Pages
+Works on phones and on computers (on a wide screen the customer pages show KJ's photo beside the booking, and the coach backend gets a sidebar).
+
 - `/` is the public home page. It has a "Text KJ to get your link" button.
 - `/c/<token>` is each customer's private booking link. Their rate is built in. They pick a time, then choose Venmo, cash, check, or a prepaid package lesson. Under **Your lessons** they can move or cancel up to 24 hours ahead, and add each lesson to their phone calendar with reminders the day before and 1 hour before.
 - `/coach` is the coach backend (Google sign-in) with four tabs:
   - **Who paid:** weekly collected and owed totals, packages sold, plus Mark paid, which stamps today's date.
-  - **Schedule:** week view, add lessons, block times or days, and **Text tomorrow's reminders** (opens Messages with each reminder written).
+  - **Schedule:** week view, add lessons (any length, any quarter hour, repeat weekly), block times or days, and **Text tomorrow's reminders** (opens Messages with each reminder written).
   - **Customers:** rates, "Text link", lesson packages that count down, and each customer's full time-stamped history.
   - **Settings:** Venmo handle, location, hours, availability and lesson types.
 - **Activity log** (button on Who paid): every booking, move, cancel, payment, package and change, with date, time and who did it. Entries can't be edited or deleted. Each customer sees their own lesson, payment and package-credit lines under **Your account** on their link.
@@ -36,6 +38,6 @@ cd ~/coach-kj && git pull && firebase deploy --only firestore:rules,hosting
 
 ## Notes
 - All dates and times are Hawaii time.
-- Each start time can only be booked once online. You can add a second player to a slot yourself from Schedule.
+- Lessons start on any quarter hour (:00, :15, :30, :45) inside the teaching hours in Settings. Each day's schedule record (`days/{date}`) holds every 15-minute block, so two online bookings can never overlap. You can add a second player to a time yourself from Schedule.
 - Venmo can't report payments back to the site, so you tap **Mark paid** when the money shows up (same for cash and check).
 - Without a Firebase config, the site runs in demo mode and saves only in that browser.
