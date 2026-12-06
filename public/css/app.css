@@ -236,3 +236,11 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
   .sheet{border-radius:20px;max-width:560px;max-height:86vh;padding:28px}
   .toast{bottom:32px}
 }
+.billlist{margin:0;padding:0 0 0 18px;display:flex;flex-direction:column;gap:6px;font-size:15px}
+.billlist li::marker{color:var(--gold-ink)}
+.tabs{grid-template-columns:repeat(5,minmax(0,1fr))}
+label.chip{display:inline-flex;align-items:center;cursor:pointer}
+label.chip:has(input:checked){background:var(--navy);border-color:var(--navy);color:#fff;font-weight:600}
+label.chip:has(input:focus-visible){outline:3px solid var(--blue);outline-offset:2px}
+.checkrow{display:flex;gap:12px;align-items:flex-start;font-size:15px;line-height:1.4;padding:12px 14px;border-radius:12px;background:#fff;border:1px solid var(--line)}
+.checkrow input{width:22px;height:22px;min-height:0;flex:none;margin:1px 0 0;accent-color:var(--navy)}

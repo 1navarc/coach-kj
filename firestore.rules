@@ -5,6 +5,7 @@ rules_version = '2';
 //   account history, move or cancel lessons more than 24 hours ahead, and use prepaid package lessons.
 // - Lessons start on any quarter hour. Each day's schedule (days/{date}) records which booking holds each 15-minute
 //   block, so two lessons can never overlap. All times are Hawaii time (UTC-10, no daylight saving).
+// - Monthly bills are worked out from bookings and the log. Account credit (moneyCredit, in dollars) is coach-only.
 // - Each check below reads as few documents as possible: Firestore allows at most 20 reads per save.
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -159,7 +160,7 @@ service cloud.firestore {
           ? (b.status == 'paid' && b.paidMethod == 'package' && b.paidOn is string && b.paidAt == request.time
              && link.get('credits', 0) > 0
              && creditTaken(getAfter(linkPath(b.token)).data, link.get('credits', 0), id))
-          : (b.method in ['venmo', 'cash', 'check'] && b.status == 'unpaid'
+          : (b.method in ['venmo', 'cash', 'check', 'bill'] && b.status == 'unpaid'
              && b.get('paidOn', null) == null && b.get('paidMethod', null) == null && b.get('paidAt', null) == null));
     }
     function creditTaken(after, was, id) { return after.credits == was - 1 && after.lastCreditBooking == id; }
@@ -212,11 +213,12 @@ service cloud.firestore {
       let e = request.resource.data;
       let p = bookingPath(e.bookingId);
       return e.keys().hasOnly(['type', 'at', 'by', 'customerId', 'name', 'token', 'bookingId', 'date', 'time',
-                               'fromDate', 'fromTime', 'method', 'lessonName', 'rate'])
+                               'fromDate', 'fromTime', 'method', 'lessonName', 'rate', 'reason'])
         && e.by == 'customer' && e.at == request.time
         && e.token is string && e.bookingId is string
         && e.get('name', '') is string && e.get('name', '').size() <= 80
         && e.get('lessonName', '') is string && e.get('lessonName', '').size() <= 80
+        && e.get('reason', '') is string && e.get('reason', '').size() <= 60
         && (e.type == 'booked' ? bookedMatches(e, getAfter(p).data)
           : e.type == 'moved' ? movedMatches(e, get(p).data, getAfter(p).data)
           : e.type == 'cancelled' ? (!existsAfter(p) && cancelledMatches(e, get(p).data))

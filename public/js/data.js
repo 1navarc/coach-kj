@@ -124,14 +124,14 @@ async function fireApi() {
         { date, time, fromDate: lesson.date, fromTime: lesson.time }));
       await batch.commit();
     },
-    async cancelLesson(token, link, lesson) {
+    async cancelLesson(token, link, lesson, reason) {
       const batch = writeBatch(db);
       batch.delete(doc(db, 'bookings', lesson.id));
       const day = await readDay(lesson.date);
       writeDay(batch, lesson.date, {}, lessonKeys(lesson).filter(k => day[k] === lesson.id), lesson.id);
       batch.delete(mirrorRef(token, lesson.id));
       if (lesson.paidMethod === 'package') batch.update(doc(db, 'links', token), { credits: increment(1), lastCreditBooking: lesson.id });
-      log(batch, lessonEvent('cancelled', 'customer', { ...lesson, token, customerId: link.customerId, name: link.firstName }));
+      log(batch, lessonEvent('cancelled', 'customer', { ...lesson, token, customerId: link.customerId, name: link.firstName }, { reason: reason || undefined }));
       await batch.commit();
     },
 
@@ -214,7 +214,8 @@ async function fireApi() {
       log(batch, lessonEvent('booked', 'coach', { ...booking, id: ref.id }));
       await batch.commit();
     },
-    async cancelBooking(bk, others) {
+    // opts: reason, note, credit (dollars put on their account when a paid lesson is cancelled).
+    async cancelBooking(bk, others, opts = {}) {
       const batch = writeBatch(db);
       batch.delete(doc(db, 'bookings', bk.id));
       const day = await readDay(bk.date), mine = lessonKeys(bk).filter(k => day[k] === bk.id);
@@ -224,9 +225,40 @@ async function fireApi() {
         batch.delete(mirrorRef(bk.token, bk.id));
         if (bk.paidMethod === 'package') batch.update(doc(db, 'links', bk.token), { credits: increment(1), lastCreditBooking: bk.id });
       }
-      log(batch, lessonEvent('cancelled', 'coach', bk, { method: bk.paidMethod === 'package' ? 'package' : bk.method }));
+      const credit = Number(opts.credit) || 0;
+      if (credit) {
+        batch.update(doc(db, 'customers', bk.customerId), { moneyCredit: increment(credit) });
+        if (bk.token) batch.update(doc(db, 'links', bk.token), { moneyCredit: increment(credit) });
+      }
+      log(batch, lessonEvent('cancelled', 'coach', bk, { method: bk.paidMethod === 'package' ? 'package' : bk.method,
+        reason: opts.reason || undefined, note: opts.note || undefined, credit: credit || undefined }));
       await batch.commit();
     },
+    // A credit (+, lowers their bill) or extra charge (−) on a customer's account.
+    async adjustCredit(c, amount, reason) {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'customers', c.id), { moneyCredit: increment(amount) });
+      if (c.token) batch.update(doc(db, 'links', c.token), { moneyCredit: increment(amount) });
+      log(batch, { type: 'adjustment', by: 'coach', customerId: c.id, name: c.name, token: c.token || undefined, amount, reason });
+      await batch.commit();
+    },
+    // Mark a whole month paid: every unpaid lesson in it, using up account credit (or clearing extra charges).
+    async payMonth(c, bill, method, month, monthLabel) {
+      const batch = writeBatch(db), today = todayStr();
+      bill.unpaidLessons.forEach(l => {
+        const data = { status: 'paid', paidOn: today, paidMethod: method, paidAt: serverTimestamp() };
+        batch.update(doc(db, 'bookings', l.id), data);
+        if (l.token) batch.set(mirrorRef(l.token, l.id), mirrorOf({ ...l, ...data }));
+      });
+      if (bill.creditUsed) {
+        batch.update(doc(db, 'customers', c.id), { moneyCredit: increment(-bill.creditUsed) });
+        if (c.token) batch.update(doc(db, 'links', c.token), { moneyCredit: increment(-bill.creditUsed) });
+      }
+      log(batch, { type: 'bill_paid', by: 'coach', customerId: c.id, name: c.name, token: c.token || undefined, month, monthLabel,
+        amount: bill.due, method, creditUsed: bill.creditUsed > 0 ? bill.creditUsed : undefined, lessons: bill.unpaidLessons.length });
+      await batch.commit();
+    },
+    async getHistoryRange(from, to) { return rows(await getDocs(range('history', from, to))); },
     // Block or unblock a whole hour (its four 15-minute blocks), never touching a booked block.
     async blockSlot(date, time) {
       const batch = writeBatch(db), day = await readDay(date);
@@ -355,13 +387,13 @@ function demoApi() {
         { date, time, fromDate: lesson.date, fromTime: lesson.time }));
       notify();
     },
-    async cancelLesson(token, link, lesson) {
+    async cancelLesson(token, link, lesson, reason) {
       const st = fresh();
       delete st.bookings[lesson.id];
       blockIds(lesson.date, lesson.time, lesson.minutes).forEach(id => freeSlot(st, id, lesson.id));
       delete mirrors(st, token)[lesson.id];
       if (lesson.paidMethod === 'package') st.links[token].credits = (st.links[token].credits || 0) + 1;
-      log(st, lessonEvent('cancelled', 'customer', { ...lesson, token, customerId: link.customerId, name: link.firstName }));
+      log(st, lessonEvent('cancelled', 'customer', { ...lesson, token, customerId: link.customerId, name: link.firstName }, { reason: reason || undefined }));
       notify();
     },
     onAuth(cb) { setTimeout(() => cb(user), 0); return () => {}; },
@@ -403,16 +435,38 @@ function demoApi() {
       log(st, lessonEvent('booked', 'coach', { ...booking, id }));
       notify();
     },
-    async cancelBooking(bk, others) {
+    async cancelBooking(bk, others, opts = {}) {
       const st = fresh(); delete st.bookings[bk.id];
+      const credit = Number(opts.credit) || 0;
+      if (credit) { const c = st.customers[bk.customerId]; if (c) c.moneyCredit = (c.moneyCredit || 0) + credit; if (bk.token && st.links[bk.token]) st.links[bk.token].moneyCredit = (st.links[bk.token].moneyCredit || 0) + credit; }
       (bk.slotIds || blockIds(bk.date, bk.time, bk.minutes)).forEach(id => freeSlot(st, id, bk.id, others));
       if (bk.token) {
         delete mirrors(st, bk.token)[bk.id];
         if (bk.paidMethod === 'package' && st.links[bk.token]) st.links[bk.token].credits = (st.links[bk.token].credits || 0) + 1;
       }
-      log(st, lessonEvent('cancelled', 'coach', bk, { method: bk.paidMethod === 'package' ? 'package' : bk.method }));
+      log(st, lessonEvent('cancelled', 'coach', bk, { method: bk.paidMethod === 'package' ? 'package' : bk.method,
+        reason: opts.reason || undefined, note: opts.note || undefined, credit: credit || undefined }));
       notify();
     },
+    async adjustCredit(c, amount, reason) {
+      const st = fresh(); const cu = st.customers[c.id]; if (cu) cu.moneyCredit = (cu.moneyCredit || 0) + amount;
+      if (c.token && st.links[c.token]) st.links[c.token].moneyCredit = (st.links[c.token].moneyCredit || 0) + amount;
+      log(st, { type: 'adjustment', by: 'coach', customerId: c.id, name: c.name, token: c.token, amount, reason });
+      notify();
+    },
+    async payMonth(c, bill, method, month, monthLabel) {
+      const st = fresh(), today = todayStr();
+      bill.unpaidLessons.forEach(l => {
+        const data = { status: 'paid', paidOn: today, paidMethod: method, paidAt: now() };
+        st.bookings[l.id] = { ...st.bookings[l.id], ...data };
+        if (l.token) mirrors(st, l.token)[l.id] = mirrorOf(st.bookings[l.id]);
+      });
+      if (bill.creditUsed) { const cu = st.customers[c.id]; if (cu) cu.moneyCredit = (cu.moneyCredit || 0) - bill.creditUsed; if (c.token && st.links[c.token]) st.links[c.token].moneyCredit = (st.links[c.token].moneyCredit || 0) - bill.creditUsed; }
+      log(st, { type: 'bill_paid', by: 'coach', customerId: c.id, name: c.name, token: c.token, month, monthLabel, amount: bill.due, method,
+        creditUsed: bill.creditUsed > 0 ? bill.creditUsed : undefined, lessons: bill.unpaidLessons.length });
+      notify();
+    },
+    async getHistoryRange(from, to) { return list('history').filter(e => e.date && e.date >= from && e.date <= to); },
     async blockSlot(date, time) {
       const st = fresh();
       blockTimes(time, 60).forEach(t => { const id = slotKey(date, t); if (!st.slots[id]) st.slots[id] = { date, time: t, blocked: true }; });

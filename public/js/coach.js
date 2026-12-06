@@ -2,14 +2,15 @@
 import { getApi, isDemo } from './data.js';
 import {
   esc, barHTML, ICON, lessonById, todayStr, addDays, dowOf, weekStart, fmtDate, fmtTime, money, firstName, initials,
-  smsHref, linkUrl, copyText, toast, venmoHandle, DOW, DOW_LONG, fmtStamp, eventText, withBalances, hoursUntil, blockTimes, endTime
+  smsHref, linkUrl, copyText, toast, venmoHandle, DOW, DOW_LONG, fmtStamp, eventText, withBalances, hoursUntil, blockTimes, endTime,
+  CANCEL_REASONS, monthRange, monthStart, addMonths, monthBill, billLines, billText, venmoHref
 } from './common.js';
 
 const app = document.getElementById('app');
 const sheetRoot = document.getElementById('sheet');
 const st = {
   phase: 'loading', user: null, tab: 'paid', week: weekStart(todayStr()), day: todayStr(), filter: 'all', search: '',
-  marking: null, settings: null, customers: [], bookings: [], unpaid: [], slots: [], links: {}, packages: [], draft: null, dirty: false, err: ''
+  marking: null, bill: { month: monthStart(todayStr()), data: null, open: {}, marking: null }, settings: null, customers: [], bookings: [], unpaid: [], slots: [], links: {}, packages: [], draft: null, dirty: false, err: ''
 };
 let api;
 const subs = {};
@@ -85,7 +86,7 @@ function weekNav() {
 function payTag(b) {
   if (b.status === 'paid' && b.paidMethod === 'package') return `<span class="tag tag-gold">${ICON.check}Package lesson</span>`;
   if (b.status === 'paid') return `<span class="tag tag-paid">${ICON.check}Paid ${esc(fmtDate(b.paidOn || b.date))} · ${esc(METHOD[b.paidMethod] || 'Paid')}</span>`;
-  const t = b.method === 'cash' ? 'Cash at lesson' : b.method === 'check' ? 'Check at lesson' : 'Not paid';
+  const t = b.method === 'cash' ? 'Cash at lesson' : b.method === 'check' ? 'Check at lesson' : b.method === 'bill' ? 'On monthly bill' : 'Not paid';
   return `<span class="tag tag-owed">${ICON.clock}${t}</span>`;
 }
 
@@ -197,11 +198,131 @@ function schedTab() {
   ${weekNav()}
   <div class="week">${strip}</div>
   <div class="row between"><p class="h3">${esc(fmtDate(st.day))}${st.day === today ? ' (today)' : ''} · ${n} lesson${n === 1 ? '' : 's'}</p>
-    <button class="mini" data-act="${dayBlocked ? 'unblockDay' : 'blockDay'}">${dayBlocked ? 'Unblock day' : 'Block day'}</button></div>
+    <div class="row" style="gap:6px">${n ? `<button class="mini" data-act="rainOut">Rain out</button>` : ''}
+    <button class="mini" data-act="${dayBlocked ? 'unblockDay' : 'blockDay'}">${dayBlocked ? 'Unblock day' : 'Block day'}</button></div></div>
   ${dayBlocked ? '<p class="error" style="background:var(--soft);color:var(--muted)">This day is blocked off. Customers can’t book it.</p>' : ''}
   <div class="agenda">${rows || `<p class="empty">No lesson hours set for ${DOW_LONG[dowOf(st.day)]}s. Add hours in Settings, or tap Add lesson.</p>`}</div>
   <p class="center small muted">Customers' online bookings show up here on their own.</p>
 </main>`;
+}
+
+// ---------- Bills (one bill per customer per month) ----------
+const moneyTag = c => !Number(c.moneyCredit) ? '' : Number(c.moneyCredit) > 0
+  ? `<span class="tag tag-paid">${esc(money(c.moneyCredit))} credit</span>` : `<span class="tag tag-owed">${esc(money(-c.moneyCredit))} extra charge</span>`;
+async function loadBills() {
+  const b = st.bill, month = b.month;
+  if (b.loading === month) return;
+  b.loading = month;
+  try {
+    const [from, to] = monthRange(month);
+    const [bookings, events] = await Promise.all([api.getBookings(from, to), api.getHistoryRange(from, to)]);
+    if (b.month === month) b.data = { month, bookings, cancels: events.filter(e => e.type === 'cancelled') };
+  } catch (e) { console.error(e); toast('Couldn’t load bills. Check your connection.'); }
+  b.loading = null;
+  render();
+}
+function billRows() {
+  const d = st.bill.data;
+  return st.customers.slice().sort((a, b) => a.name.localeCompare(b.name)).map(c => ({
+    c, bill: monthBill(d.bookings.filter(x => x.customerId === c.id), d.cancels.filter(e => e.customerId === c.id), c.moneyCredit)
+  })).filter(r => r.bill.items.length || r.bill.cancels.length || r.bill.credit);
+}
+function billsTab() {
+  const b = st.bill, label = fmtDate(b.month, 'month'), monthName = label.split(' ')[0];
+  const nav = `<div class="weeknav"><button class="navbtn" data-act="billMonth" data-n="-1" aria-label="Previous month">${ICON.back}</button>
+    <span class="wk">${esc(label)}${b.month === monthStart(todayStr()) ? '<br><span class="small muted">This month</span>' : ''}</span>
+    <button class="navbtn" data-act="billMonth" data-n="1" aria-label="Next month">${ICON.next}</button></div>`;
+  if (!b.data || b.data.month !== b.month) { loadBills(); return `<main class="main"><h1 class="title">Bills</h1>${nav}<p class="loading">Loading bills…</p></main>`; }
+  const rows = billRows();
+  const tot = k => rows.reduce((t, r) => t + r.bill[k], 0);
+  const handle = venmoHandle(st.settings.venmoHandle);
+  const cards = rows.map(({ c, bill }) => {
+    const open = b.open[c.id];
+    const status = bill.due ? `<span class="tag tag-owed">Owes ${esc(money(bill.due))}</span>` : `<span class="tag tag-paid">${ICON.check}${bill.billed ? 'Paid in full' : 'Nothing due'}</span>`;
+    const n = bill.items.length, nc = bill.cancels.length;
+    const summary = `${plural(n, 'lesson')} · ${money(bill.billed)} billed${bill.paid ? ` · ${money(bill.paid)} paid` : ''}${nc ? ` · ${nc} cancelled` : ''}`;
+    const text = billText(firstName(c.name), monthName, bill, { venmo: bill.due && handle ? venmoHref(handle, bill.due, `Coach KJ – ${label} lessons`) : '', link: c.token ? linkUrl(c.token) : '' });
+    const marking = b.marking === c.id ? `<div class="picker"><span class="small" style="font-weight:600">Mark ${esc(monthName)} paid · ${esc(money(bill.due))}${bill.creditUsed > 0 ? ` (uses ${esc(money(bill.creditUsed))} credit)` : ''}. Paid how?</span>
+      <div class="grid3">${['venmo', 'cash', 'check'].map(m => `<button class="btn btn-line btn-sm" style="color:var(--blue);border-color:var(--blue)" data-act="payMonth" data-m="${m}" data-cid="${esc(c.id)}">${METHOD[m]}</button>`).join('')}</div>
+      <button class="link-btn" data-act="billCancelMark">Cancel</button></div>` : '';
+    return `<article class="item"><div class="item-top"><span class="name">${esc(c.name)}</span>${status}</div>
+      <span class="small muted">${esc(summary)}</span>${moneyTag(c) ? `<span>${moneyTag(c)}</span>` : ''}
+      ${open ? `<ul class="billlist">${billLines(bill).map(t => `<li>${esc(t)}</li>`).join('')}</ul>
+        ${bill.cancels.map(x => `<span class="small muted">Cancelled ${esc(fmtStamp(x.at))} · ${x.by === 'customer' ? `by ${esc(x.name || 'customer')}` : 'by you'}</span>`).join('')}` : ''}
+      ${marking || `<div class="grid2">
+        ${c.phone ? `<a class="btn btn-navy btn-sm" href="${esc(smsHref(c.phone, text))}">${ICON.msg}Text bill</a>` : `<button class="btn btn-line btn-sm" disabled>No phone saved</button>`}
+        ${bill.unpaidLessons.length || bill.credit < 0 ? `<button class="btn btn-line btn-sm" data-act="billMark" data-cid="${esc(c.id)}">Mark ${esc(monthName)} paid</button>` : `<button class="btn btn-line btn-sm" data-act="copyBill" data-cid="${esc(c.id)}">${ICON.copy}Copy bill</button>`}
+      </div>`}
+      <div class="row between"><button class="link-btn" style="padding:4px 0" data-act="billOpen" data-cid="${esc(c.id)}">${open ? 'Hide details' : 'Show details'}</button>
+        <button class="link-btn" style="padding:4px 0" data-act="adjust" data-cid="${esc(c.id)}">Adjust: credit or charge</button></div>
+    </article>`;
+  }).join('');
+  return `<main class="main">
+  <h1 class="title">Bills</h1>
+  ${nav}
+  <div class="tiles">
+    <div class="tile paid"><span class="small" style="font-weight:600">Paid</span><b>${money(tot('paid'))}</b><span class="small">of ${money(tot('billed'))} billed</span></div>
+    <div class="tile owed"><span class="small" style="font-weight:600">Still due</span><b>${money(tot('due'))}</b><span class="small">${rows.filter(r => r.bill.due).length} to collect</span></div>
+  </div>
+  <div class="list">${cards || '<p class="empty">No lessons this month yet.</p>'}</div>
+  <p class="center small muted">One bill per customer for the month. Cancelled lessons aren't charged and show with their reason. Tap Text bill to send it.</p>
+</main>`;
+}
+
+function cancelSheet(bk, others) {
+  const name = nameOf(bk, custById()), pkg = bk.paidMethod === 'package', paidMoney = bk.status === 'paid' && !pkg;
+  openSheet(`<h2 class="h2">Cancel ${esc(firstName(name))}'s lesson?</h2>
+    <p class="muted">${esc(fmtDate(bk.date))} · ${esc(fmtTime(bk.time))}. The time opens back up${pkg ? ' and their package lesson goes back to them' : ''}.</p>
+    <fieldset class="field" style="border:0;padding:0;margin:0"><legend style="font-size:14px;font-weight:600;margin-bottom:8px">Reason</legend>
+      <div class="chips">${CANCEL_REASONS.map(r => `<label class="chip"><input type="radio" name="reason" value="${esc(r)}" class="sr">${esc(r)}</label>`).join('')}</div></fieldset>
+    <div class="field"><label for="x-note">Note (optional)</label><input id="x-note" name="note" autocomplete="off" placeholder="e.g. Courts flooded"></div>
+    ${paidMoney ? `<label class="checkrow"><input type="checkbox" name="credit" checked><span>They already paid ${esc(money(bk.rate))}. Credit it to their account (it comes off their next bill).</span></label>` : ''}
+    <p class="small muted">${pkg ? '' : 'They won’t be charged. '}It shows on their bill as cancelled, with this reason and today’s date and time.</p>
+    <p class="error" data-err hidden></p>
+    <button type="submit" class="btn btn-red">Cancel lesson</button>
+    <button type="button" class="link-btn" data-act="closeSheet">Keep it</button>`, async form => {
+    const picked = form.querySelector('[name=reason]:checked');
+    if (!picked) { const e = form.querySelector('[data-err]'); e.textContent = 'Pick a reason.'; e.hidden = false; form.querySelector('[type=submit]').disabled = false; return; }
+    await api.cancelBooking(bk, others, { reason: picked.value, note: form.note.value.trim(), credit: paidMoney && form.credit && form.credit.checked ? Number(bk.rate) || 0 : 0 });
+    closeSheet(); st.bill.data = null; toast('Lesson cancelled.');
+  });
+}
+
+async function rainOut() {
+  const dayB = st.bookings.filter(b => b.date === st.day).sort(byDateTime), map = custById();
+  if (!dayB.length || !(await ask(`Rain out ${fmtDate(st.day)}? This cancels all ${plural(dayB.length, 'lesson')} with the reason "Rain / weather". No one is charged, and anyone who already paid gets it credited.`, 'Cancel for rain', true))) return;
+  for (const b of dayB) {
+    const paidMoney = b.status === 'paid' && b.paidMethod !== 'package';
+    await api.cancelBooking(b, [], { reason: 'Rain / weather', credit: paidMoney ? Number(b.rate) || 0 : 0 });
+  }
+  st.bill.data = null;
+  const rows = dayB.map(b => {
+    const c = map[b.customerId], first = firstName((c && c.name) || b.name || '');
+    const body = `Hi ${first}! Rain cancellation: your tennis lesson with Coach KJ on ${fmtDate(b.date)} at ${fmtTime(b.time)} is cancelled. No charge${b.status === 'paid' && b.paidMethod !== 'package' ? ', and it’s credited to your account' : b.paidMethod === 'package' ? ', and your package lesson is back' : ''}.${c && c.token ? ` Book a new time: ${linkUrl(c.token)}` : ''}`;
+    return `<div class="item"><div class="item-top"><span class="name">${esc((c && c.name) || b.name || 'Customer')}</span><span class="small muted">${esc(fmtTime(b.time))}</span></div>
+      ${c && c.phone ? `<a class="btn btn-navy btn-sm remind" href="${esc(smsHref(c.phone, body))}" data-remind="1">${ICON.msg}Text ${esc(first)}</a>` : '<button type="button" class="btn btn-line btn-sm" disabled>No phone saved</button>'}</div>`;
+  }).join('');
+  openSheet(`<h2 class="h2">Rained out</h2><p class="muted">${esc(plural(dayB.length, 'lesson'))} on ${esc(fmtDate(st.day))} cancelled. Let everyone know. Each button opens Messages with the text written.</p>
+    <div class="list">${rows}</div><button type="submit" class="btn btn-line">Done</button>`, async () => closeSheet());
+}
+
+function adjustSheet(c) {
+  openSheet(`<h2 class="h2">Adjust ${esc(firstName(c.name))}'s bill</h2>
+    <p class="muted">Account now: ${Number(c.moneyCredit) ? (Number(c.moneyCredit) > 0 ? `${esc(money(c.moneyCredit))} credit` : `${esc(money(-c.moneyCredit))} extra charge`) : 'nothing'}.</p>
+    <div class="grid2">
+      <div class="field"><label for="j-kind">Type</label><select id="j-kind" name="kind"><option value="1">Credit (lowers bill)</option><option value="-1">Extra charge</option></select></div>
+      <div class="field"><label for="j-amt">Amount ($)</label><input id="j-amt" name="amount" inputmode="decimal" required placeholder="75"></div>
+    </div>
+    <div class="field"><label for="j-why">Reason</label><input id="j-why" name="reason" required autocomplete="off" placeholder="e.g. Rain Dec 16, already paid"></div>
+    <p class="error" data-err hidden></p>
+    <button type="submit" class="btn btn-ball">Save adjustment</button>
+    <button type="button" class="link-btn" data-act="closeSheet">Cancel</button>`, async form => {
+    const amt = Number(String(form.amount.value).replace(/[$,\s]/g, '')), why = form.reason.value.trim();
+    const err = form.querySelector('[data-err]');
+    if (!(amt > 0) || !why) { err.textContent = !(amt > 0) ? 'Enter an amount, like 75.' : 'Add a reason.'; err.hidden = false; form.querySelector('[type=submit]').disabled = false; return; }
+    await api.adjustCredit(c, Number(form.kind.value) * amt, why);
+    closeSheet(); st.bill.data = null; toast('Adjustment saved.');
+  });
 }
 
 // ---------- Customers ----------
@@ -213,7 +334,7 @@ function custTab() {
     const body = `Hi ${firstName(c.name)}! Here's your booking link for Coach KJ Tennis Pro: ${linkUrl(c.token)} Pick a time and pay right from your phone.`;
     return `<article class="item"><div class="cust"><span class="avatar" aria-hidden="true">${esc(initials(c.name))}</span>
       <div class="grow stack-sm"><span class="name">${esc(c.name)}</span><span class="small muted">${esc(l.name)}${c.phone ? ' · ' + esc(c.phone) : ''}</span>
-        ${creditsOf(c) ? `<span><span class="tag tag-gold">${esc(plural(creditsOf(c), 'package lesson'))} left</span></span>` : ''}</div>
+        ${creditsOf(c) || c.moneyCredit ? `<span class="row" style="gap:6px;flex-wrap:wrap">${creditsOf(c) ? `<span class="tag tag-gold">${esc(plural(creditsOf(c), 'package lesson'))} left</span>` : ''}${moneyTag(c)}</span>` : ''}</div>
       <div class="rate"><b>${esc(money(c.rate))}</b><span>per lesson</span></div></div>
       <div class="custbtns"><a class="btn btn-navy btn-sm" href="${esc(smsHref(c.phone, body))}">${ICON.msg}Text link</a>
       <button class="btn btn-line btn-sm" data-act="copyLink" data-id="${esc(c.id)}">${ICON.copy}Copy</button>
@@ -277,7 +398,7 @@ function setTab() {
 // ---------- page ----------
 function tabsHTML() {
   const t = (id, icon, label) => `<button data-act="tab" data-tab="${id}" ${st.tab === id ? 'aria-current="page"' : ''}>${icon}${label}</button>`;
-  return `<nav class="tabs" aria-label="Coach sections">${t('paid', ICON.cash, 'Who paid')}${t('sched', ICON.cal, 'Schedule')}${t('cust', ICON.people, 'Customers')}${t('set', ICON.gear, 'Settings')}</nav>`;
+  return `<nav class="tabs" aria-label="Coach sections">${t('paid', ICON.cash, 'Who paid')}${t('bills', ICON.bill, 'Bills')}${t('sched', ICON.cal, 'Schedule')}${t('cust', ICON.people, 'Customers')}${t('set', ICON.gear, 'Settings')}</nav>`;
 }
 function gate(title, body, button) {
   return `${barHTML({ sub: 'Coach backend' })}<main class="main"><section class="card"><h1 class="h2">${title}</h1>${body}${button}</section>
@@ -294,7 +415,7 @@ function render() {
   else if (st.phase === 'error') html += gate('Something went wrong', '<p class="muted">Couldn’t connect. Check your connection and reload.</p>', '<button class="btn btn-ball" onclick="location.reload()">Reload</button>');
   else if (!st.settings) html += `${barHTML({ sub: 'Coach backend' })}<p class="loading">Loading your data…</p>`;
   else {
-    const body = st.tab === 'paid' ? paidTab() : st.tab === 'sched' ? schedTab() : st.tab === 'cust' ? custTab() : setTab();
+    const body = st.tab === 'paid' ? paidTab() : st.tab === 'bills' ? billsTab() : st.tab === 'sched' ? schedTab() : st.tab === 'cust' ? custTab() : setTab();
     html += `${barHTML({ sub: 'Coach backend' })}${st.err ? `<p class="error" role="alert" style="margin:12px 16px 0">${esc(st.err)}</p>` : ''}${body}${tabsHTML()}`;
   }
   app.innerHTML = html;
@@ -389,7 +510,7 @@ function customerSheet(c) {
 function historyRow(e, withName) {
   const who = e.by === 'customer' ? `by ${e.name || 'customer'} (online)` : 'by you';
   const amt = e.delta ? `<div class="led-amt"><span class="amt ${e.delta > 0 ? 'plus' : 'minus'}">${e.delta > 0 ? '+' : '−'}${Math.abs(e.delta)}</span>${e.balance != null ? `<span class="bal">${esc(e.balance + ' left')}</span>` : ''}</div>`
-    : e.type === 'paid' ? `<div class="led-amt"><span class="amt paid">${esc(money(e.rate))}</span><span class="bal">paid</span></div>` : '';
+    : e.type === 'paid' ? `<div class="led-amt"><span class="amt paid">${esc(money(e.rate))}</span><span class="bal">paid</span></div>` : e.type === 'bill_paid' ? `<div class="led-amt"><span class="amt paid">${esc(money(e.amount))}</span><span class="bal">paid</span></div>` : e.type === 'adjustment' ? `<div class="led-amt"><span class="amt ${Number(e.amount) >= 0 ? 'plus' : 'minus'}">${esc(money(Math.abs(e.amount)))}</span><span class="bal">${Number(e.amount) >= 0 ? 'credit' : 'charge'}</span></div>` : e.type === 'cancelled' && e.credit ? `<div class="led-amt"><span class="amt plus">${esc(money(e.credit))}</span><span class="bal">credit</span></div>` : '';
   return `<li class="led"><div class="grow stack-sm"><span class="lt">${withName && e.name ? `<b>${esc(e.name)}</b> · ` : ''}${esc(eventText(e))}</span>
     <span class="small muted">${esc(fmtStamp(e.at))} · ${esc(who)}</span></div>${amt}</li>`;
 }
@@ -573,6 +694,21 @@ app.addEventListener('click', async e => {
         await api.removePackage(p); toast('Package removed.'); break;
       }
       case 'reminders': await remindersSheet(); break;
+      case 'rainOut': await rainOut(); break;
+      case 'billMonth': st.bill.month = addMonths(st.bill.month, Number(el.dataset.n)); st.bill.marking = null; render(); break;
+      case 'billOpen': st.bill.open[el.dataset.cid] = !st.bill.open[el.dataset.cid]; render(); break;
+      case 'billMark': st.bill.marking = el.dataset.cid; render(); break;
+      case 'billCancelMark': st.bill.marking = null; render(); break;
+      case 'adjust': { const c = st.customers.find(x => x.id === el.dataset.cid); if (c) adjustSheet(c); break; }
+      case 'copyBill': case 'payMonth': {
+        const r = st.bill.data && billRows().find(x => x.c.id === el.dataset.cid);
+        if (!r) return;
+        const label = fmtDate(st.bill.month, 'month');
+        if (act === 'copyBill') { toast((await copyText(billText(firstName(r.c.name), label.split(' ')[0], r.bill, { link: r.c.token ? linkUrl(r.c.token) : '' }))) ? 'Bill copied.' : 'Couldn’t copy.'); break; }
+        st.bill.marking = null;
+        await api.payMonth(r.c, r.bill, el.dataset.m, st.bill.month.slice(0, 7), label);
+        st.bill.data = null; toast(`${firstName(r.c.name)}'s ${label.split(' ')[0]} bill marked paid · ${METHOD[el.dataset.m]}`); break;
+      }
       case 'day': st.day = el.dataset.d; render(); break;
       case 'add': addLessonSheet(el.dataset.t); break;
       case 'block': await api.blockSlot(st.day, el.dataset.t); break;
@@ -583,8 +719,7 @@ app.addEventListener('click', async e => {
       case 'cancelBk': {
         if (!bk) return;
         const others = st.bookings.filter(b => b.id !== bk.id && b.date === bk.date && b.time === bk.time);
-        if (!(await ask(`Cancel ${nameOf(bk, custById())}'s lesson on ${fmtDate(bk.date)} at ${fmtTime(bk.time)}? The time opens back up.${bk.paidMethod === 'package' ? ' Their package lesson goes back to them.' : ''}`, 'Cancel lesson', true))) return;
-        await api.cancelBooking(bk, others); toast('Lesson cancelled.'); break;
+        cancelSheet(bk, others); break;
       }
       case 'newCust': customerSheet(null); break;
       case 'editCust': customerSheet(st.customers.find(c => c.id === id)); break;

@@ -117,8 +117,10 @@ export function fmtStamp(v) {
   return d.toLocaleString('en-US', { timeZone: HST, weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 // Event types a customer also sees on their own link.
-export const CUSTOMER_EVENTS = ['booked', 'moved', 'cancelled', 'paid', 'unpaid', 'package_added', 'package_removed'];
-const PAY = { venmo: 'Venmo', cash: 'cash', check: 'check', package: 'package' };
+export const CUSTOMER_EVENTS = ['booked', 'moved', 'cancelled', 'paid', 'unpaid', 'package_added', 'package_removed', 'adjustment', 'bill_paid'];
+export const CANCEL_REASONS = ['Rain / weather', 'Customer cancelled', 'Coach cancelled', 'Sick', 'Other'];
+export const CUSTOMER_REASONS = ['Can’t make it', 'Sick', 'Weather', 'Other'];
+const PAY = { venmo: 'Venmo', cash: 'cash', check: 'check', package: 'package', bill: 'monthly bill' };
 // Change to the package-lesson balance caused by one event.
 export function creditDelta(e) {
   if (e.type === 'package_added') return Number(e.size) || 0;
@@ -139,7 +141,10 @@ export function eventText(e) {
   switch (e.type) {
     case 'booked': return `Booked ${lesson}` + (e.method === 'package' ? ' · used 1 package lesson' : e.method ? ` · paying by ${PAY[e.method] || e.method}` : '');
     case 'moved': return `Moved ${when(e.fromDate, e.fromTime)} → ${lesson}`;
-    case 'cancelled': return `Cancelled ${lesson}` + (e.method === 'package' ? ' · package lesson returned' : '');
+    case 'cancelled': return `Cancelled ${lesson}` + (e.reason ? ` (${e.reason}${e.note ? ': ' + e.note : ''})` : '')
+      + (e.method === 'package' ? ' · package lesson returned' : '') + (e.credit ? ` · ${money(e.credit)} credited` : '');
+    case 'adjustment': return (Number(e.amount) >= 0 ? `Credit ${money(e.amount)}` : `Extra charge ${money(-e.amount)}`) + (e.reason ? ` · ${e.reason}` : '');
+    case 'bill_paid': return `Paid ${e.monthLabel || 'monthly'} bill · ${money(e.amount)} by ${PAY[e.method] || e.method}` + (e.creditUsed ? ` (+ ${money(e.creditUsed)} credit used)` : '');
     case 'paid': return `Paid ${money(e.rate)} by ${PAY[e.method] || e.method} for ${lesson}`;
     case 'unpaid': return `Payment undone for ${lesson}`;
     case 'package_added': return `Bought a ${e.size}-lesson package · ${money(e.amount)} by ${PAY[e.method] || e.method}`;
@@ -155,6 +160,38 @@ export function eventText(e) {
     case 'settings_saved': return 'Settings saved';
     default: return e.type;
   }
+}
+
+// ----- monthly bills -----
+export function monthRange(ds) { const m = monthStart(ds); return [m, addDays(m, daysInMonth(m) - 1)]; }
+const isPkg = l => l.paidMethod === 'package' || l.method === 'package';
+const sumRate = a => a.reduce((t, l) => t + (Number(l.rate) || 0), 0);
+// One customer's bill for a month: lessons dated in the month, 'cancelled' log entries dated in the month,
+// and their account credit (+ lowers the bill, − is an extra charge).
+export function monthBill(lessons, cancels, moneyCredit) {
+  const byDT = (a, b) => (a.date + a.time).localeCompare(b.date + b.time);
+  const items = lessons.slice().sort(byDT);
+  const charged = items.filter(l => !isPkg(l));
+  const billed = sumRate(charged), paid = sumRate(charged.filter(l => l.status === 'paid'));
+  const unpaid = billed - paid, credit = Number(moneyCredit) || 0;
+  return { items, charged, unpaidLessons: charged.filter(l => l.status !== 'paid'), cancels: cancels.slice().sort(byDT),
+    billed, paid, unpaid, credit, due: Math.max(0, unpaid - credit), creditUsed: credit > 0 ? Math.min(credit, unpaid) : credit };
+}
+export function billLines(bill) {
+  const lines = bill.items.map(l => `${fmtDate(l.date)}, ${fmtTime(l.time)} — ${isPkg(l) ? 'package lesson' : money(l.rate) + (l.status === 'paid' ? ' (paid)' : '')}`);
+  bill.cancels.forEach(c => lines.push(`${fmtDate(c.date)} — cancelled${c.reason ? ` (${c.reason})` : ''}, no charge${c.credit ? `; ${money(c.credit)} credited` : ''}`));
+  return lines;
+}
+export function billText(first, monthLabel, bill, { venmo, link } = {}) {
+  const parts = [`Hi ${first}! Here's your ${monthLabel} tennis bill from Coach KJ:`, ...billLines(bill)];
+  if (bill.paid) parts.push(`Already paid: ${money(bill.paid)}`);
+  if (bill.credit > 0) parts.push(bill.unpaid ? `Credit applied: −${money(Math.min(bill.credit, bill.unpaid))}` : `Credit on your account: ${money(bill.credit)}`);
+  if (bill.credit < 0) parts.push(`Extra charge: ${money(-bill.credit)}`);
+  parts.push(bill.due ? `Total due: ${money(bill.due)}` : 'Nothing due. Thank you!');
+  if (bill.due && venmo) parts.push(`Venmo: ${venmo}`);
+  if (bill.due) parts.push('Cash or check work too.');
+  if (link) parts.push(`Your lessons and bill: ${link}`);
+  return parts.join('\n');
 }
 
 export function money(n) { const v = Number(n) || 0; return '$' + (Number.isInteger(v) ? v : v.toFixed(2)); }
@@ -221,6 +258,8 @@ export async function copyText(text) {
 const S = (d, extra = '') => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${d}</svg>`;
 export const ICON = {
   back: S('<path d="M15 5l-7 7 7 7"/>'),
+  bill: S('<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h3"/>'),
+  rain: S('<path d="M7 15a4 4 0 0 1 .5-8A5.5 5.5 0 0 1 18 8.5a3.5 3.5 0 0 1-1 6.5H7z"/><path d="M9 18l-1 2M13 18l-1 2M17 18l-1 2"/>'),
   next: S('<path d="M9 5l7 7-7 7"/>'),
   arrow: S('<path d="M5 12h14M13 6l6 6-6 6"/>'),
   check: S('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 'stroke-width="3"'),

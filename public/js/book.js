@@ -3,13 +3,13 @@ import { getApi, isDemo } from './data.js';
 import {
   esc, heroHTML, barHTML, coachCardHTML, ICON, lessonById, todayStr, nowHM, addDays, dowOf, monthStart, addMonths, daysInMonth,
   fmtDate, fmtTime, endTime, slotKey, money, smsHref, venmoHref, venmoHandle, icsText, downloadFile, hoursUntil,
-  fmtStamp, eventText, withBalances, blockTimes
+  fmtStamp, eventText, withBalances, blockTimes, CUSTOMER_REASONS, monthRange, monthBill, billLines
 } from './common.js';
 
 const app = document.getElementById('app');
 const token = decodeURIComponent((location.pathname.match(/\/c\/([^/?#]+)/) || [])[1] || new URLSearchParams(location.search).get('t') || '');
 const st = {
-  step: 'loading', settings: null, link: null, lesson: null, lessons: [], history: [], showAll: false, month: null, date: null, time: null, method: 'venmo',
+  step: 'loading', settings: null, link: null, lesson: null, lessons: [], history: [], showAll: false, month: null, date: null, time: null, method: 'bill', cancelReason: '', billMonth: null,
   taken: new Set(), owners: {}, busy: false, error: '', flash: '', moving: null, cancelling: null, lastMethod: null
 };
 let api;
@@ -42,6 +42,37 @@ async function refreshMine() {
   } catch (e) { console.error(e); }
 }
 
+// "Your bill": one month's lessons, cancellations and credit, with one Venmo payment for the total.
+function billCard() {
+  const today = todayStr();
+  if (!st.billMonth) {
+    // Start on the earliest month that still has something due, else this month.
+    const owed = st.lessons.filter(l => l.status !== 'paid' && l.method !== 'package').map(l => l.date).sort()[0];
+    st.billMonth = monthRange(owed && owed < today ? owed : today)[0];
+  }
+  const [from, to] = monthRange(st.billMonth);
+  const inMonth = x => x.date >= from && x.date <= to;
+  const bill = monthBill(st.lessons.filter(inMonth), st.history.filter(e => e.type === 'cancelled' && inMonth(e)), st.link.moneyCredit);
+  const label = fmtDate(st.billMonth, 'month');
+  if (!bill.items.length && !bill.cancels.length && st.billMonth === monthRange(today)[0] && !bill.credit) return '';
+  const lines = billLines(bill).map(t => `<li>${esc(t)}</li>`).join('');
+  const s = st.settings, handle = venmoHandle(s.venmoHandle);
+  const pay = bill.due && handle ? `<a class="btn btn-blue" href="${esc(venmoHref(s.venmoHandle, bill.due, `Coach KJ – ${label} lessons`))}">Pay ${esc(money(bill.due))} in Venmo</a>
+    <p class="small muted center">Or cash or check. KJ marks your bill paid when it arrives.</p>` : '';
+  return `<section class="card" aria-labelledby="bill-h">
+    <div class="row between"><h2 class="h3" id="bill-h">Your bill · ${esc(label)}</h2>
+      <div class="row" style="gap:4px"><button class="navbtn" data-act="billMonth" data-n="-1" aria-label="Previous month">${ICON.back}</button>
+      <button class="navbtn" data-act="billMonth" data-n="1" aria-label="Next month">${ICON.next}</button></div></div>
+    ${lines ? `<ul class="billlist">${lines}</ul>` : '<p class="small muted">No lessons this month.</p>'}
+    <div class="divider"></div>
+    ${bill.paid ? `<div class="kv"><span>Already paid</span><span>${esc(money(bill.paid))}</span></div>` : ''}
+    ${bill.credit > 0 ? `<div class="kv"><span>Credit on your account</span><span>−${esc(money(bill.credit))}</span></div>` : ''}
+    ${bill.credit < 0 ? `<div class="kv"><span>Extra charge</span><span>${esc(money(-bill.credit))}</span></div>` : ''}
+    <div class="kv" style="align-items:baseline"><span style="color:var(--ink);font-weight:700;font-size:17px">Total due</span><span style="font-size:20px;font-weight:700">${esc(money(bill.due))}</span></div>
+    ${pay}${!bill.due && bill.items.length ? `<p class="notice">${ICON.check}Paid in full. Thank you!</p>` : ''}
+  </section>`;
+}
+
 // "Your account": every credit, debit and payment on this link, newest first, with date and time.
 function accountCard() {
   if (!st.history.length && !credits()) return '';
@@ -49,7 +80,7 @@ function accountCard() {
   const shown = st.showAll ? rows : rows.slice(0, 6);
   const line = e => {
     const amt = e.delta ? `<span class="amt ${e.delta > 0 ? 'plus' : 'minus'}">${e.delta > 0 ? '+' : '−'}${Math.abs(e.delta)}</span><span class="bal">${esc(e.balance + ' left')}</span>`
-      : e.type === 'paid' ? `<span class="amt paid">${esc(money(e.rate))}</span><span class="bal">paid</span>` : '';
+      : e.type === 'paid' ? `<span class="amt paid">${esc(money(e.rate))}</span><span class="bal">paid</span>` : e.type === 'bill_paid' ? `<span class="amt paid">${esc(money(e.amount))}</span><span class="bal">paid</span>` : e.type === 'adjustment' ? `<span class="amt ${Number(e.amount) >= 0 ? 'plus' : 'minus'}">${esc(money(Math.abs(e.amount)))}</span><span class="bal">${Number(e.amount) >= 0 ? 'credit' : 'charge'}</span>` : e.type === 'cancelled' && e.credit ? `<span class="amt plus">${esc(money(e.credit))}</span><span class="bal">credit</span>` : '';
     return `<li class="led"><div class="grow stack-sm"><span class="lt">${esc(eventText(e))}</span>
       <span class="small muted">${esc(fmtStamp(e.at))}${e.by === 'coach' ? ' · by Coach KJ' : ''}</span></div>${amt ? `<div class="led-amt">${amt}</div>` : ''}</li>`;
   };
@@ -112,7 +143,7 @@ function textKJ(label = 'Questions? Text KJ', cls = 'btn btn-light', body = 'Hi 
 }
 function lessonTag(l) {
   if (l.status === 'paid') return `<span class="tag tag-paid">${ICON.check}${l.paidMethod === 'package' ? 'Prepaid · package' : 'Paid'}</span>`;
-  const t = l.method === 'cash' ? 'Cash at lesson' : l.method === 'check' ? 'Check at lesson' : 'Venmo due';
+  const t = l.method === 'cash' ? 'Cash at lesson' : l.method === 'check' ? 'Check at lesson' : l.method === 'bill' ? 'On monthly bill' : 'Venmo due';
   return `<span class="tag tag-owed">${ICON.clock}${t}</span>`;
 }
 function lessonRow(l) {
@@ -145,6 +176,7 @@ function homeScreen() {
   </section>
   ${list.length ? `<section class="card"><h2 class="h3">Your lessons</h2>${list.map(lessonRow).join('<div class="divider"></div>')}
     <p class="small muted">Move or cancel up to 24 hours before your lesson.</p></section>` : ''}
+  ${billCard()}
   ${accountCard()}
   ${coachCardHTML(s)}
   ${s.location || s.hoursText || s.coachPhone ? `<section class="card dark">
@@ -211,9 +243,12 @@ function payScreen() {
   const opt = (id, title, sub, badge, cls = '') => `<button class="option" aria-pressed="${st.method === id}" data-act="method" data-m="${id}">
     <span class="radio"></span><span class="grow"><span class="t">${title}</span><span class="s">${sub}</span></span><span class="badge ${cls}">${badge}</span></button>`;
   const handle = venmoHandle(s.venmoHandle);
-  const cta = st.method === 'package' ? 'Book with a package lesson' : st.method === 'venmo' ? `Book & pay ${rate} with Venmo` : 'Book now, pay at lesson';
+  const monthName = fmtDate(st.date, 'month').split(' ')[0];
+  const cta = st.method === 'package' ? 'Book with a package lesson' : st.method === 'venmo' ? `Book & pay ${rate} with Venmo`
+    : st.method === 'bill' ? `Book · add to my ${monthName} bill` : 'Book now, pay at lesson';
   const note = st.method === 'package' ? `Nothing to pay today. You'll have ${plural(c - 1, 'package lesson')} left.`
     : st.method === 'venmo' ? 'Next you’ll open Venmo with the amount and lesson date filled in.'
+    : st.method === 'bill' ? 'Nothing to pay today. KJ sends one bill for the month, and you can see it on this page.'
     : 'Your spot is held. KJ marks it paid when you hand it over.';
   return `${barHTML({ back: { act: 'pick', label: 'Back to times' } })}
 <main class="main">
@@ -229,7 +264,8 @@ function payScreen() {
   <section class="stack">
     <h2 class="label">How do you want to pay?</h2>
     ${c ? opt('package', 'Package lesson', `${plural(c, 'lesson')} left · already paid`, 'Prepaid', 'ball') : ''}
-    ${handle ? opt('venmo', 'Venmo', `Send to @${esc(handle)}`, c ? 'Pay now' : 'Fastest', c ? '' : 'ball') : ''}
+    ${opt('bill', 'Monthly bill', `Add to my ${esc(monthName)} bill · pay once for the month`, c ? 'Monthly' : 'Usual', c ? '' : 'ball')}
+    ${handle ? opt('venmo', 'Venmo now', `Pay this lesson now · @${esc(handle)}`, 'Pay now') : ''}
     ${opt('cash', 'Cash', 'Pay at your lesson', 'At lesson')}
     ${opt('check', 'Check', `Payable to ${esc(s.checkName || 'Coach KJ')}`, 'At lesson')}
   </section>
@@ -267,9 +303,11 @@ function cancelConfirmScreen() {
   <section class="card" style="gap:10px">
     <div class="kv"><span>When</span><span>${esc(fmtDate(l.date))} · ${esc(fmtTime(l.time))}</span></div>
     <div class="kv"><span>Lesson</span><span>${esc(l.lessonName)}</span></div>
-    ${l.paidMethod === 'package' ? '<p class="small muted">Your package lesson goes back to you.</p>' : ''}
+    ${l.paidMethod === 'package' ? '<p class="small muted">Your package lesson goes back to you.</p>' : '<p class="small muted">It comes off your bill.</p>'}
   </section>
-  <button class="btn btn-red" data-act="doCancel" ${st.busy ? 'disabled' : ''}>${st.busy ? 'Cancelling…' : 'Yes, cancel it'}</button>
+  <section class="stack"><h2 class="label">Reason</h2>
+    <div class="chips" role="group" aria-label="Reason for cancelling">${CUSTOMER_REASONS.map(r => `<button class="chip" aria-pressed="${st.cancelReason === r}" data-act="reason" data-r="${esc(r)}">${esc(r)}</button>`).join('')}</div></section>
+  <button class="btn btn-red" data-act="doCancel" ${st.busy || !st.cancelReason ? 'disabled' : ''}>${st.busy ? 'Cancelling…' : st.cancelReason ? 'Yes, cancel it' : 'Pick a reason to cancel'}</button>
   <button class="link-btn" data-act="home">Keep my lesson</button>
 </main>`;
 }
@@ -280,6 +318,8 @@ function doneScreen() {
   let payPart = '';
   if (m === 'package') {
     payPart = `<p>Paid with your package. <b>${esc(plural(credits(), 'package lesson'))} left.</b></p>`;
+  } else if (m === 'bill') {
+    payPart = `<p>Added to your <b>${esc(fmtDate(st.date, 'month').split(' ')[0])} bill</b>. Nothing to pay today.</p><p class="small muted">KJ sends one bill for the month. You can see it, and pay it, from this page anytime.</p>`;
   } else if (m === 'venmo') {
     const href = venmoHref(s.venmoHandle, st.link.rate, `Coach KJ – ${st.lesson.name} ${fmtDate(st.date, 'md')} ${fmtTime(st.time)}`);
     payPart = `<a class="btn btn-ball" href="${esc(href)}">Open Venmo · pay ${rate}</a><p class="small muted">Sends to @${esc(venmoHandle(s.venmoHandle))}. KJ confirms it and marks you paid.</p>`;
@@ -343,16 +383,18 @@ app.addEventListener('click', async e => {
   else if (act === 'toPay') {
     if (!st.date || !st.time) return;
     if (credits() > 0) st.method = 'package';
-    else if (st.method === 'package') st.method = 'venmo';
+    else if (st.method === 'package') st.method = 'bill';
     go('pay');
   }
   else if (act === 'toMove') { if (st.date && st.time) go('moveConfirm'); }
   else if (act === 'method') { st.method = el.dataset.m; render(); }
   else if (act === 'confirm') confirmBooking();
   else if (act === 'move' && lesson) { st.moving = lesson; st.flash = ''; startPicking(); }
-  else if (act === 'cancel' && lesson) { st.cancelling = lesson; go('cancelConfirm'); }
+  else if (act === 'cancel' && lesson) { st.cancelling = lesson; st.cancelReason = ''; go('cancelConfirm'); }
   else if (act === 'allHist') { st.showAll = !st.showAll; render(); }
   else if (act === 'doMove') doMove();
+  else if (act === 'reason') { st.cancelReason = el.dataset.r; render(); }
+  else if (act === 'billMonth') { st.billMonth = addMonths(st.billMonth, Number(el.dataset.n)); render(); }
   else if (act === 'doCancel') doCancel();
   else if (act === 'ics') saveIcs(st.lesson.name, st.date, st.time, st.lesson.minutes);
   else if (act === 'icsLesson' && lesson) saveIcs(lesson.lessonName, lesson.date, lesson.time, lesson.minutes);
@@ -409,7 +451,7 @@ async function doCancel() {
   st.busy = true; st.error = ''; render();
   try {
     const l = st.cancelling;
-    await api.cancelLesson(token, st.link, l);
+    await api.cancelLesson(token, st.link, l, st.cancelReason);
     st.cancelling = null; await refreshMine();
     st.busy = false; st.flash = `Your ${fmtDate(l.date)} lesson is cancelled.`; go('home');
   } catch (e) {

@@ -9,7 +9,8 @@ Works on phones and on computers (on a wide screen the customer pages show KJ's 
 - `/c/<token>` is each customer's private booking link. Their rate is built in. They pick a time, then choose Venmo, cash, check, or a prepaid package lesson. Under **Your lessons** they can move or cancel up to 24 hours ahead, and add each lesson to their phone calendar with reminders the day before and 1 hour before.
 - `/coach` is the coach backend (Google sign-in) with four tabs:
   - **Who paid:** weekly collected and owed totals, packages sold, plus Mark paid, which stamps today's date.
-  - **Schedule:** week view, add lessons (any length, any quarter hour, repeat weekly), block times or days, and **Text tomorrow's reminders** (opens Messages with each reminder written).
+  - **Schedule:** cancel with a reason (rain, sick, …; paid lessons can be credited), **Rain out** a whole day, week view, add lessons (any length, any quarter hour, repeat weekly), block times or days, and **Text tomorrow's reminders** (opens Messages with each reminder written).
+  - **Bills:** one bill per customer per month: lessons, cancellations with their reason, credits, what's paid and the total due. **Text bill** sends it itemized with a Venmo link for the total; **Mark month paid** clears the month in one tap; **Adjust** adds a credit or extra charge.
   - **Customers:** rates, "Text link", lesson packages that count down, and each customer's full time-stamped history.
   - **Settings:** Venmo handle, location, hours, availability and lesson types.
 - **Activity log** (button on Who paid): every booking, move, cancel, payment, package and change, with date, time and who did it. Entries can't be edited or deleted. Each customer sees their own lesson, payment and package-credit lines under **Your account** on their link.
