@@ -25,8 +25,9 @@ This creates the Firebase project `coachkj-tennis` (pass another id if that one 
 
 ## Updates after that
 ```
-cd ~/coach-kj && firebase deploy --only firestore:rules,hosting
+cd ~/coach-kj && git pull && firebase deploy --only firestore:rules,hosting
 ```
+`public/js/firebase-config.js` is committed with the live project's web config (safe to be public), so a fresh clone deploys correctly.
 
 ## CoachKJ.net
 1. Firebase console → Hosting → Add custom domain → `coachkj.net` (and `www.coachkj.net`). Add the DNS records it shows at your domain registrar.

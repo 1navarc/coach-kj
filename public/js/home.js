@@ -13,12 +13,15 @@ ${heroHTML('Tennis lessons · All levels')}
   <section class="card">
     <h2 class="h2">Book in under a minute</h2>
     <p class="muted">Coach KJ texts every player their own booking link. Open it to pick a time and pay by Venmo, cash or check.</p>
-    ${textHref ? `<a class="btn btn-ball" href="${esc(textHref)}">${ICON.msg}Text KJ to get your link</a>` : ''}
+    ${textHref
+      ? `<a class="btn btn-ball" href="${esc(textHref)}">${ICON.msg}Text KJ to get your link</a>
+         <p class="small muted center">or text ${esc(s.coachPhone)}</p>`
+      : `<p class="small" style="font-weight:600">Already a player? Open the link KJ texted you. New players: ask KJ for yours.</p>`}
   </section>
   ${coachCardHTML(s)}
-  <section class="stack">
-    <h2 class="label">Lessons</h2>
-    ${s.lessonTypes.map(l => `<div class="item"><div class="item-top"><span class="name">${esc(l.name)}</span><span class="muted small">${esc(l.minutes)} min</span></div></div>`).join('')}
+  <section class="card" style="gap:0">
+    <h2 class="label" style="margin-bottom:8px">Lessons</h2>
+    ${s.lessonTypes.map((l, i) => `${i ? '<div class="divider"></div>' : ''}<div class="kv" style="padding:12px 0"><span style="color:var(--ink);font-weight:600">${esc(l.name)}</span><span class="muted" style="font-weight:500">${esc(l.minutes)} min</span></div>`).join('')}
   </section>
   ${s.location || s.hoursText ? `<section class="card dark">
     <div class="row" style="align-items:flex-start"><span style="color:var(--ball)">${ICON.pin}</span>
