@@ -4,14 +4,14 @@ import {
   esc, barHTML, ICON, lessonById, todayStr, addDays, dowOf, weekStart, fmtDate, fmtTime, money, firstName, initials,
   smsHref, linkUrl, copyText, toast, venmoHandle, DOW, DOW_LONG, fmtStamp, eventText, withBalances, hoursUntil, blockTimes, endTime,
   CANCEL_REASONS, monthRange, monthStart, addMonths, monthBill, billLines, billText, venmoHref,
-  priceFor, policyOf, feePctAt, policyText, chargeOf
+  priceFor, policyOf, feePctAt, policyText, chargeOf, daysInMonth
 } from './common.js';
 
 const app = document.getElementById('app');
 const sheetRoot = document.getElementById('sheet');
 const st = {
   phase: 'loading', user: null, tab: 'paid', week: weekStart(todayStr()), day: todayStr(), filter: 'all', search: '',
-  marking: null, bill: { month: monthStart(todayStr()), data: null, open: {}, marking: null }, settings: null, customers: [], bookings: [], unpaid: [], slots: [], links: {}, packages: [], draft: null, dirty: false, err: ''
+  marking: null, schedView: savedView(), schedMonth: monthStart(todayStr()), monthBookings: [], bill: { month: monthStart(todayStr()), data: null, open: {}, marking: null }, settings: null, customers: [], bookings: [], unpaid: [], slots: [], links: {}, packages: [], draft: null, dirty: false, err: ''
 };
 let api;
 const subs = {};
@@ -54,6 +54,13 @@ function startData() {
   // Bring any older bookings into the 15-minute schedule (runs quietly, once per visit).
   api.syncDays().catch(e => console.error('sync', e));
   subWeek();
+}
+// Day or Month view on Schedule, remembered on this device (if the browser allows).
+function savedView() { try { return localStorage.getItem('kj-sched-view') === 'month' ? 'month' : 'day'; } catch { return 'day'; } }
+function subMonth() {
+  if (subs.month) subs.month();
+  const [from, to] = monthRange(st.schedMonth);
+  subs.month = api.watchBookings(from, to, b => { st.monthBookings = b; render(); }, fail);
 }
 function subWeek() {
   ['bookings', 'slots', 'packages'].forEach(k => { if (subs[k]) subs[k](); });
@@ -152,7 +159,39 @@ function paidTab() {
 }
 
 // ---------- Schedule ----------
+const viewSeg = () => `<div class="seg two" role="group" aria-label="Schedule view">${[['day', 'Day'], ['month', 'Month']].map(([k, l]) =>
+  `<button aria-pressed="${st.schedView === k}" data-act="schedView" data-v="${k}">${l}</button>`).join('')}</div>`;
+
+function monthView() {
+  const s = st.settings, map = custById(), today = todayStr(), m = st.schedMonth;
+  if (!subs.month || st.monthFor !== m) { st.monthFor = m; subMonth(); }
+  const n = daysInMonth(m), first = dowOf(m);
+  const live = st.monthBookings.filter(b => !b.cancelled && b.date >= m && b.date <= addDays(m, n - 1));
+  let cells = '';
+  for (let i = 0; i < first; i++) cells += '<div class="mday empty" aria-hidden="true"></div>';
+  for (let d = 1; d <= n; d++) {
+    const ds = addDays(m, d - 1), list = live.filter(b => b.date === ds).sort(byDateTime);
+    const teaches = (s.availability[String(dowOf(ds))] || []).length && !s.blockedDays.includes(ds);
+    const items = list.slice(0, 4).map(b => `<span class="mitem">${esc(fmtTime(b.time).replace(':00', '').replace(' ', '').toLowerCase())} ${esc(firstName(nameOf(b, map)))}</span>`).join('')
+      + (list.length > 4 ? `<span class="mitem muted">+${list.length - 4} more</span>` : '');
+    cells += `<button class="mday${ds === today ? ' today' : ''}${ds < today ? ' past' : ''}${s.blockedDays.includes(ds) ? ' blocked' : ''}${teaches ? '' : ' off'}" data-act="openDay" data-d="${ds}"
+      aria-label="${esc(fmtDate(ds, 'long'))}, ${plural(list.length, 'lesson')}"><span class="mnum">${d}</span>
+      ${list.length ? `<span class="mcount">${list.length}</span><span class="mlist">${items}</span>` : ''}</button>`;
+  }
+  const isThis = m === monthStart(today);
+  return `<main class="main">
+  <div class="row between"><h1 class="title">Schedule</h1><button class="btn btn-ball btn-sm btn-auto" data-act="add">${ICON.plus}Add lesson</button></div>
+  ${viewSeg()}
+  <div class="weeknav"><button class="navbtn" data-act="schedMonth" data-n="-1" aria-label="Previous month">${ICON.back}</button>
+    <span class="wk">${esc(fmtDate(m, 'month'))}${isThis ? '<br><span class="small muted">This month</span>' : ''}</span>
+    <button class="navbtn" data-act="schedMonth" data-n="1" aria-label="Next month">${ICON.next}</button></div>
+  <p class="small muted">${esc(plural(live.length, 'lesson'))} this month · tap a day to see it hour by hour.</p>
+  <div class="mgrid">${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(x => `<span class="mdow">${x}</span>`).join('')}${cells}</div>
+</main>`;
+}
+
 function schedTab() {
+  if (st.schedView === 'month') return monthView();
   const s = st.settings, map = custById(), today = todayStr();
   const days = [0, 1, 2, 3, 4, 5, 6].map(i => addDays(st.week, i));
   if (!days.includes(st.day)) st.day = days.includes(today) ? today : days[0];
@@ -202,6 +241,7 @@ function schedTab() {
   const n = dayB.length;
   return `<main class="main">
   <div class="row between"><h1 class="title">Schedule</h1><button class="btn btn-ball btn-sm btn-auto" data-act="add">${ICON.plus}Add lesson</button></div>
+  ${viewSeg()}
   <button class="btn btn-navy" data-act="reminders">${ICON.msg}Text tomorrow's reminders</button>
   ${weekNav()}
   <div class="week">${strip}</div>
@@ -756,6 +796,9 @@ app.addEventListener('click', async e => {
       }
       case 'reminders': await remindersSheet(); break;
       case 'rainOut': await rainOut(); break;
+      case 'schedView': st.schedView = el.dataset.v; try { localStorage.setItem('kj-sched-view', st.schedView); } catch { /* fine */ } render(); break;
+      case 'schedMonth': st.schedMonth = addMonths(st.schedMonth, Number(el.dataset.n)); render(); break;
+      case 'openDay': st.day = el.dataset.d; if (weekStart(st.day) !== st.week) { st.week = weekStart(st.day); subWeek(); } st.schedView = 'day'; render(); window.scrollTo(0, 0); break;
       case 'taken': if (!bk) return; await api.markTaken(bk, true); toast(`Marked taken · ${fmtTime(bk.time)} ${nameOf(bk, custById())}`); break;
       case 'untake': if (!bk) return; await api.markTaken(bk, false); toast('Taken mark removed.'); break;
       case 'billMonth': st.bill.month = addMonths(st.bill.month, Number(el.dataset.n)); st.bill.marking = null; render(); break;
