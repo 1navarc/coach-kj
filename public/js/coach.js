@@ -2,7 +2,7 @@
 import { getApi, isDemo } from './data.js';
 import {
   esc, barHTML, ICON, lessonById, todayStr, addDays, dowOf, weekStart, fmtDate, fmtTime, money, firstName, initials,
-  smsHref, linkUrl, copyText, toast, venmoHandle, DOW, DOW_LONG
+  smsHref, linkUrl, copyText, toast, venmoHandle, DOW, DOW_LONG, fmtStamp, eventText, withBalances, hoursUntil
 } from './common.js';
 
 const app = document.getElementById('app');
@@ -95,7 +95,7 @@ function payRow(b, map) {
   if (b.status === 'paid' && b.paidMethod === 'package') {
     actions = `<span class="small muted">Prepaid with a package${c ? ` · ${esc(plural(creditsOf(c), 'lesson'))} left` : ''}</span>`;
   } else if (b.status === 'paid') {
-    actions = `<div class="row between"><span class="small muted">${b.paidMethod === 'venmo' ? 'Check Venmo shows it' : 'Recorded'}</span>
+    actions = `<div class="row between"><span class="small muted">${b.paidAt ? `Marked paid ${esc(fmtStamp(b.paidAt))}` : b.paidMethod === 'venmo' ? 'Check Venmo shows it' : 'Recorded'}</span>
       <button class="btn btn-line btn-sm btn-auto" data-act="unpay" data-id="${esc(b.id)}">Undo</button></div>`;
   } else if (st.marking === b.id) {
     actions = `<div class="picker"><span class="small" style="font-weight:600">Paid how? (dated today, ${esc(fmtDate(todayStr()))})</span>
@@ -123,7 +123,7 @@ function paidTab() {
   const pkgRows = st.filter === 'owed' ? '' : pkgs.map(p => `<article class="item pkg"><div class="stack-sm"><div class="item-top"><span class="name">${esc(p.name || 'Customer')}</span>
       <span class="tag tag-paid">${ICON.check}Paid ${esc(fmtDate(p.paidOn))} · ${esc(METHOD[p.method] || '')}</span></div>
       <span class="small muted">${esc(Number(p.size) || 0)}-lesson package · ${esc(money(p.amount))}</span></div>
-      <div class="row between"><span class="small muted">Lessons added to their balance</span>
+      <div class="row between"><span class="small muted">${p.createdAt ? `Added ${esc(fmtStamp(p.createdAt))}` : 'Lessons added to their balance'}</span>
       <button class="btn btn-line btn-sm btn-auto" data-act="rmPkg" data-pid="${esc(p.id)}">Undo</button></div></article>`).join('');
   const seg = [['all', 'All'], ['paid', 'Paid'], ['owed', 'Unpaid']].map(([k, l]) => `<button aria-pressed="${st.filter === k}" data-act="filter" data-f="${k}">${l}</button>`).join('');
   return `<main class="main">
@@ -137,6 +137,7 @@ function paidTab() {
   ${pkgRows ? `<h2 class="label">Packages sold</h2><div class="list">${pkgRows}</div><h2 class="label">Lessons</h2>` : ''}
   <div class="list">${shown.length ? shown.map(b => payRow(b, map)).join('') : `<p class="empty">${wk.length ? 'Nothing here for this filter.' : 'No lessons booked this week yet.'}</p>`}</div>
   ${older.length ? `<h2 class="label" style="margin-top:6px">Still owed from earlier weeks</h2><div class="list">${older.map(b => payRow(b, map)).join('')}</div>` : ''}
+  <button class="btn btn-line" data-act="activity">${ICON.clock}Activity log: everything, time-stamped</button>
 </main>`;
 }
 
@@ -160,7 +161,8 @@ function schedTab() {
     let body;
     if (bs.length) {
       body = bs.map(b => `<div class="booked"><div class="stack-sm"><span class="who">${esc(nameOf(b, map))}</span>
-        <span class="what">${esc(b.lessonName || 'Lesson')} · ${esc(money(b.rate))}${b.createdBy === 'customer' ? ' · booked online' : ''}</span></div>
+        <span class="what">${esc(b.lessonName || 'Lesson')} · ${esc(money(b.rate))}${b.createdBy === 'customer' ? ' · booked online' : ''}</span>
+        ${b.createdAt ? `<span class="what" style="font-size:12px">Booked ${esc(fmtStamp(b.createdAt))}${b.movedAt ? ` · moved ${esc(fmtStamp(b.movedAt))}` : ''}</span>` : ''}</div>
         <div class="row between">${payTag(b)}<button class="btn btn-line btn-sm btn-auto" data-act="cancelBk" data-id="${esc(b.id)}">Cancel</button></div></div>`).join('')
         + `<button class="link-btn" style="align-self:flex-start;padding:4px 0" data-act="add" data-t="${t}">+ Add another player</button>`;
     } else if (blocked.has(t)) {
@@ -343,18 +345,22 @@ function customerSheet(c) {
     <button type="submit" class="btn btn-ball">${isNew ? 'Save customer' : 'Save changes'}</button>
     ${isNew ? '' : `<div class="card" style="gap:8px;padding:14px"><div class="row between"><span class="h3">Lesson package</span>
       <span class="tag ${creditsOf(c) ? 'tag-gold' : 'tag-info'}">${esc(plural(creditsOf(c), 'lesson'))} left</span></div>
-      <p class="small muted">They paid up front for several lessons. Each booking uses one.</p>
-      <button type="button" class="btn btn-line btn-sm" data-act="addPkg">${ICON.plus}Add a package</button></div>`}
+      <p class="small muted" data-pkgline>They paid up front for several lessons. Each booking uses one.</p>
+      <button type="button" class="btn btn-line btn-sm" data-act="addPkg">${ICON.plus}Add a package</button></div>
+    <div class="card" style="gap:8px;padding:14px"><span class="h3">History</span>
+      <p class="small muted">Everything for ${esc(firstName(c.name))}, with date and time. ${esc(firstName(c.name))} sees the lesson, payment and package lines on their own link.</p>
+      <div data-hist><p class="small muted">Loading…</p></div></div>`}
     ${isNew ? '' : '<button type="button" class="btn btn-red btn-sm" data-act="delCust">Delete customer</button>'}
     <button type="button" class="link-btn" data-act="closeSheet">Cancel</button>`, async form => {
     const name = form.name.value.trim(), rate = Number(String(form.rate.value).replace(/[$,\s]/g, ''));
     const err = form.querySelector('[data-err]');
     if (!name || !(rate > 0)) { err.textContent = !name ? 'Add their name.' : 'Add their rate, like 75.'; err.hidden = false; form.querySelector('[type=submit]').disabled = false; return; }
-    await api.saveCustomer({ id: c.id, token: c.token, name, phone: form.phone.value.trim(), lessonTypeId: form.lessonTypeId.value, rate });
+    await api.saveCustomer({ id: c.id, token: c.token, name, phone: form.phone.value.trim(), lessonTypeId: form.lessonTypeId.value, rate }, isNew ? null : c);
     closeSheet();
     toast(isNew ? `${firstName(name)} added. Tap Text link to send it.` : 'Saved.');
   });
   if (!isNew) {
+    loadCustomerHistory(c);
     sheetRoot.querySelector('[data-act=addPkg]').addEventListener('click', e => { e.stopPropagation(); packageSheet(c); });
     sheetRoot.querySelector('[data-act=delCust]').addEventListener('click', async e => {
       e.stopPropagation();
@@ -362,6 +368,41 @@ function customerSheet(c) {
       try { await api.deleteCustomer(c); toast('Customer deleted.'); } catch (err) { console.error(err); toast('Couldn’t delete. Try again.'); }
     });
   }
+}
+
+// One activity-log line. withName adds the customer's name (for the whole-business log).
+function historyRow(e, withName) {
+  const who = e.by === 'customer' ? `by ${e.name || 'customer'} (online)` : 'by you';
+  const amt = e.delta ? `<div class="led-amt"><span class="amt ${e.delta > 0 ? 'plus' : 'minus'}">${e.delta > 0 ? '+' : '−'}${Math.abs(e.delta)}</span>${e.balance != null ? `<span class="bal">${esc(e.balance + ' left')}</span>` : ''}</div>`
+    : e.type === 'paid' ? `<div class="led-amt"><span class="amt paid">${esc(money(e.rate))}</span><span class="bal">paid</span></div>` : '';
+  return `<li class="led"><div class="grow stack-sm"><span class="lt">${withName && e.name ? `<b>${esc(e.name)}</b> · ` : ''}${esc(eventText(e))}</span>
+    <span class="small muted">${esc(fmtStamp(e.at))} · ${esc(who)}</span></div>${amt}</li>`;
+}
+
+async function loadCustomerHistory(c) {
+  const box = sheetRoot.querySelector('[data-hist]'), pkg = sheetRoot.querySelector('[data-pkgline]');
+  try {
+    const [events, bookings] = await Promise.all([api.getCustomerHistory(c.id), api.getCustomerBookings(c.id)]);
+    const used = bookings.filter(b => b.paidMethod === 'package');
+    const taken = used.filter(b => hoursUntil(b.date, b.time) < 0).length;
+    if (pkg && (creditsOf(c) || used.length)) pkg.innerHTML = `<b>${esc(plural(creditsOf(c), 'lesson'))} left to book</b> · ${used.length - taken} booked ahead · ${taken} taken`;
+    // Only credit changes recorded in the log can be shown line by line; the balance itself always comes from their link.
+    const rows = withBalances(events, creditsOf(c));
+    if (box) box.innerHTML = rows.length ? `<ul class="ledger">${rows.map(e => historyRow(e, false)).join('')}</ul>` : '<p class="small muted">Nothing recorded yet.</p>';
+  } catch (err) { console.error(err); if (box) box.innerHTML = '<p class="small muted">Couldn’t load history. Check your connection.</p>'; }
+}
+
+async function activitySheet() {
+  openSheet(`<h2 class="h2">Activity log</h2>
+    <p class="muted">Every booking, move, cancel, payment, package and change, newest first, with date and time. Entries can't be edited or deleted.</p>
+    <div data-act-list><p class="small muted">Loading…</p></div>
+    <button type="submit" class="btn btn-line">Done</button>`, async () => closeSheet());
+  const box = sheetRoot.querySelector('[data-act-list]');
+  try {
+    const events = await api.getHistory(300);
+    if (box) box.innerHTML = events.length ? `<ul class="ledger">${withBalances(events, 0).map(e => historyRow({ ...e, balance: null }, true)).join('')}</ul>`
+      : '<p class="empty">Nothing recorded yet.</p>';
+  } catch (err) { console.error(err); if (box) box.innerHTML = '<p class="small muted">Couldn’t load the log. Check your connection.</p>'; }
 }
 
 function packageSheet(c) {
@@ -491,8 +532,8 @@ app.addEventListener('click', async e => {
       case 'filter': st.filter = el.dataset.f; render(); break;
       case 'mark': st.marking = id; render(); break;
       case 'cancelMark': st.marking = null; render(); break;
-      case 'paid': if (!bk) return; st.marking = null; await api.updateBooking(bk, { status: 'paid', paidOn: todayStr(), paidMethod: el.dataset.m }); toast(`Marked paid · ${METHOD[el.dataset.m]}`); break;
-      case 'unpay': if (!bk) return; await api.updateBooking(bk, { status: 'unpaid', paidOn: null, paidMethod: null }); toast('Back to unpaid.'); break;
+      case 'paid': if (!bk) return; st.marking = null; await api.setPaid(bk, el.dataset.m); toast(`Marked paid · ${METHOD[el.dataset.m]}`); break;
+      case 'unpay': if (!bk) return; await api.setUnpaid(bk); toast('Back to unpaid.'); break;
       case 'rmPkg': {
         const p = st.packages.find(x => x.id === el.dataset.pid);
         if (!p || !(await ask(`Remove ${p.name}'s ${p.size}-lesson package? This takes ${plural(Number(p.size) || 0, 'lesson')} off their balance.`, 'Remove package', true))) return;
@@ -503,8 +544,9 @@ app.addEventListener('click', async e => {
       case 'add': addLessonSheet(el.dataset.t); break;
       case 'block': await api.blockSlot(st.day, el.dataset.t); break;
       case 'unblock': await api.unblockSlot(st.day, el.dataset.t); break;
-      case 'blockDay': await api.saveSettings({ blockedDays: [...new Set([...st.settings.blockedDays, st.day])] }); toast('Day blocked off.'); break;
-      case 'unblockDay': await api.saveSettings({ blockedDays: st.settings.blockedDays.filter(d => d !== st.day) }); break;
+      case 'blockDay': await api.saveSettings({ blockedDays: [...new Set([...st.settings.blockedDays, st.day])] }, { type: 'day_blocked', date: st.day }); toast('Day blocked off.'); break;
+      case 'unblockDay': await api.saveSettings({ blockedDays: st.settings.blockedDays.filter(d => d !== st.day) }, { type: 'day_unblocked', date: st.day }); break;
+      case 'activity': await activitySheet(); break;
       case 'cancelBk': {
         if (!bk) return;
         const others = st.bookings.filter(b => b.id !== bk.id && b.date === bk.date && b.time === bk.time);

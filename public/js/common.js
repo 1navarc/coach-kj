@@ -92,6 +92,54 @@ export function mirrorOf(b) {
     method: b.method || 'venmo', status: b.status || 'unpaid', paidOn: b.paidOn || null, paidMethod: b.paidMethod || null };
 }
 
+// ----- time stamps and the activity log -----
+export function tsDate(v) { return v && typeof v.toDate === 'function' ? v.toDate() : v ? new Date(v) : null; }
+export function fmtStamp(v) {
+  const d = tsDate(v);
+  if (!d || isNaN(d)) return '';
+  return d.toLocaleString('en-US', { timeZone: HST, weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+// Event types a customer also sees on their own link.
+export const CUSTOMER_EVENTS = ['booked', 'moved', 'cancelled', 'paid', 'unpaid', 'package_added', 'package_removed'];
+const PAY = { venmo: 'Venmo', cash: 'cash', check: 'check', package: 'package' };
+// Change to the package-lesson balance caused by one event.
+export function creditDelta(e) {
+  if (e.type === 'package_added') return Number(e.size) || 0;
+  if (e.type === 'package_removed') return -(Number(e.size) || 0);
+  if (e.type === 'booked' && e.method === 'package') return -1;
+  if (e.type === 'cancelled' && e.method === 'package') return 1;
+  return 0;
+}
+// Newest first, with the package balance after each credit or debit (works back from today's balance).
+export function withBalances(events, current) {
+  const list = events.slice().sort((a, b) => (tsDate(b.at) || 0) - (tsDate(a.at) || 0));
+  let bal = Number(current) || 0;
+  return list.map(e => { const d = creditDelta(e); const row = { ...e, delta: d, balance: d ? bal : null }; bal -= d; return row; });
+}
+export function eventText(e) {
+  const when = (d, t) => d ? `${fmtDate(d)} · ${t ? fmtTime(t) : ''}`.replace(/ · $/, '') : '';
+  const lesson = when(e.date, e.time);
+  switch (e.type) {
+    case 'booked': return `Booked ${lesson}` + (e.method === 'package' ? ' · used 1 package lesson' : e.method ? ` · paying by ${PAY[e.method] || e.method}` : '');
+    case 'moved': return `Moved ${when(e.fromDate, e.fromTime)} → ${lesson}`;
+    case 'cancelled': return `Cancelled ${lesson}` + (e.method === 'package' ? ' · package lesson returned' : '');
+    case 'paid': return `Paid ${money(e.rate)} by ${PAY[e.method] || e.method} for ${lesson}`;
+    case 'unpaid': return `Payment undone for ${lesson}`;
+    case 'package_added': return `Bought a ${e.size}-lesson package · ${money(e.amount)} by ${PAY[e.method] || e.method}`;
+    case 'package_removed': return `${e.size}-lesson package removed`;
+    case 'customer_added': return `Added as a customer at ${money(e.rate)} a lesson`;
+    case 'rate_changed': return `Rate changed from ${money(e.fromRate)} to ${money(e.rate)}`;
+    case 'customer_updated': return 'Customer details updated';
+    case 'customer_deleted': return 'Customer deleted';
+    case 'blocked': return `Blocked off ${lesson}`;
+    case 'unblocked': return `Unblocked ${lesson}`;
+    case 'day_blocked': return `Blocked off all of ${fmtDate(e.date)}`;
+    case 'day_unblocked': return `Unblocked ${fmtDate(e.date)}`;
+    case 'settings_saved': return 'Settings saved';
+    default: return e.type;
+  }
+}
+
 export function money(n) { const v = Number(n) || 0; return '$' + (Number.isInteger(v) ? v : v.toFixed(2)); }
 export function firstName(name) { return String(name || '').trim().split(/\s+/)[0] || ''; }
 export function initials(name) {

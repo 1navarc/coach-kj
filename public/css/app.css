@@ -81,6 +81,15 @@ button{font:inherit;color:inherit;cursor:pointer;-webkit-tap-highlight-color:tra
 .calbtn{align-self:flex-start;padding:2px 0;font-size:14px;display:inline-flex;align-items:center;gap:6px}
 .calbtn svg{width:16px;height:16px}
 .item.pkg{border-color:#E2D3B1;background:#FBF7EE}
+.ledger{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.led{display:flex;align-items:flex-start;gap:12px;padding:11px 0;border-top:1px solid var(--line)}
+.led:first-child{border-top:0;padding-top:2px}
+.led .lt{font-size:15px;font-weight:600;line-height:1.35}
+.led-amt{display:flex;flex-direction:column;align-items:flex-end;gap:2px;flex:none;min-width:54px}
+.amt{font-size:16px;font-weight:700}
+.amt.plus{color:var(--paid)}.amt.minus{color:#9B2C1F}.amt.paid{color:var(--ink)}
+.bal{font-size:12px;color:var(--muted);white-space:nowrap}
+
 .remind[data-sent]{background:#fff;color:var(--paid);border-color:var(--paid)}
 
 .field{display:flex;flex-direction:column;gap:6px;min-width:0}

@@ -8,8 +8,9 @@ Phone-first booking site for Coach KJ, on Firebase Hosting and Firestore. Plain 
 - `/coach` is the coach backend (Google sign-in) with four tabs:
   - **Who paid:** weekly collected and owed totals, packages sold, plus Mark paid, which stamps today's date.
   - **Schedule:** week view, add lessons, block times or days, and **Text tomorrow's reminders** (opens Messages with each reminder written).
-  - **Customers:** rates, "Text link", and lesson packages that count down as they're used.
+  - **Customers:** rates, "Text link", lesson packages that count down, and each customer's full time-stamped history.
   - **Settings:** Venmo handle, location, hours, availability and lesson types.
+- **Activity log** (button on Who paid): every booking, move, cancel, payment, package and change, with date, time and who did it. Entries can't be edited or deleted. Each customer sees their own lesson, payment and package-credit lines under **Your account** on their link.
 
 The first Google account to sign in at `/coach` is asked to claim the site. After that, only that account can open the backend. **Sign in yourself right after the first deploy.**
 

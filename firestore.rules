@@ -129,7 +129,7 @@ service cloud.firestore {
       let b = request.resource.data;
       let link = get(linkPath(b.token)).data;
       return b.keys().hasOnly(['token', 'customerId', 'name', 'lessonTypeId', 'lessonName', 'minutes', 'date', 'time',
-                               'rate', 'method', 'status', 'slotId', 'startAt', 'createdAt', 'createdBy', 'paidOn', 'paidMethod'])
+                               'rate', 'method', 'status', 'slotId', 'startAt', 'createdAt', 'createdBy', 'paidOn', 'paidMethod', 'paidAt'])
         && b.token is string && okDate(b.date) && okTime(b.time)
         && link.rate == b.rate
         && link.customerId == b.customerId
@@ -140,12 +140,55 @@ service cloud.firestore {
         && b.startAt > request.time
         && getAfter(slotPath(b.slotId)).data.bookingId == id
         && (b.method == 'package'
-          ? (b.status == 'paid' && b.paidMethod == 'package' && b.paidOn is string
+          ? (b.status == 'paid' && b.paidMethod == 'package' && b.paidOn is string && b.paidAt == request.time
              && link.get('credits', 0) > 0
              && getAfter(linkPath(b.token)).data.credits == link.get('credits', 0) - 1
              && getAfter(linkPath(b.token)).data.lastCreditBooking == id)
           : (b.method in ['venmo', 'cash', 'check'] && b.status == 'unpaid'
-             && b.get('paidOn', null) == null && b.get('paidMethod', null) == null));
+             && b.get('paidOn', null) == null && b.get('paidMethod', null) == null && b.get('paidAt', null) == null));
+    }
+
+    // ----- Activity log: append-only, time-stamped by the server. Nobody can edit or delete an entry. -----
+    match /history/{eid} {
+      allow read: if isCoach();
+      allow create: if isCoach() || validCustomerEvent();
+      allow update, delete: if false;
+    }
+    // A customer's own copy of the entries about them (lessons, payments, package credits), readable with their link.
+    match /links/{token}/history/{eid} {
+      allow read: if true;
+      allow create: if isCoach() || (
+        request.resource.data.token == token
+        && request.resource.data == getAfter(/databases/$(database)/documents/history/$(eid)).data
+      );
+      allow update, delete: if false;
+    }
+
+    // Customers can only log what they actually did in the same write: book, move or cancel their own lesson.
+    function validCustomerEvent() {
+      let e = request.resource.data;
+      let p = bookingPath(e.bookingId);
+      return e.keys().hasOnly(['type', 'at', 'by', 'customerId', 'name', 'token', 'bookingId', 'date', 'time',
+                               'fromDate', 'fromTime', 'method', 'lessonName', 'rate'])
+        && e.by == 'customer' && e.at == request.time
+        && e.token is string && e.bookingId is string
+        && e.get('name', '') is string && e.get('name', '').size() <= 80
+        && e.get('lessonName', '') is string && e.get('lessonName', '').size() <= 80
+        && (
+          (e.type == 'booked' && !exists(p) && existsAfter(p)
+            && getAfter(p).data.token == e.token && getAfter(p).data.customerId == e.customerId
+            && getAfter(p).data.date == e.date && getAfter(p).data.time == e.time
+            && getAfter(p).data.method == e.method && getAfter(p).data.rate == e.rate)
+          ||
+          (e.type == 'moved' && exists(p) && existsAfter(p)
+            && get(p).data.token == e.token && get(p).data.customerId == e.customerId
+            && get(p).data.date == e.fromDate && get(p).data.time == e.fromTime
+            && getAfter(p).data.date == e.date && getAfter(p).data.time == e.time)
+          ||
+          (e.type == 'cancelled' && exists(p) && !existsAfter(p)
+            && get(p).data.token == e.token && get(p).data.customerId == e.customerId
+            && get(p).data.date == e.date && get(p).data.time == e.time && get(p).data.method == e.method)
+        );
     }
 
     // Move: only the date/time can change, the old time must be more than 24 hours away,

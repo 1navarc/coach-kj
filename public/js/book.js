@@ -2,13 +2,14 @@
 import { getApi, isDemo } from './data.js';
 import {
   esc, heroHTML, barHTML, coachCardHTML, ICON, lessonById, todayStr, nowHM, addDays, dowOf, monthStart, addMonths, daysInMonth,
-  fmtDate, fmtTime, endTime, slotKey, money, smsHref, venmoHref, venmoHandle, icsText, downloadFile, hoursUntil
+  fmtDate, fmtTime, endTime, slotKey, money, smsHref, venmoHref, venmoHandle, icsText, downloadFile, hoursUntil,
+  fmtStamp, eventText, withBalances
 } from './common.js';
 
 const app = document.getElementById('app');
 const token = decodeURIComponent((location.pathname.match(/\/c\/([^/?#]+)/) || [])[1] || new URLSearchParams(location.search).get('t') || '');
 const st = {
-  step: 'loading', settings: null, link: null, lesson: null, lessons: [], month: null, date: null, time: null, method: 'venmo',
+  step: 'loading', settings: null, link: null, lesson: null, lessons: [], history: [], showAll: false, month: null, date: null, time: null, method: 'venmo',
   taken: new Set(), busy: false, error: '', flash: '', moving: null, cancelling: null, lastMethod: null
 };
 let api;
@@ -34,10 +35,30 @@ async function init() {
 
 async function refreshMine() {
   try {
-    const [link, lessons] = await Promise.all([api.getLink(token), api.getMyLessons(token)]);
+    const [link, lessons, history] = await Promise.all([api.getLink(token), api.getMyLessons(token), api.getMyHistory(token).catch(() => [])]);
     if (link) st.link = link;
     st.lessons = lessons;
+    st.history = history;
   } catch (e) { console.error(e); }
+}
+
+// "Your account": every credit, debit and payment on this link, newest first, with date and time.
+function accountCard() {
+  if (!st.history.length && !credits()) return '';
+  const rows = withBalances(st.history, credits());
+  const shown = st.showAll ? rows : rows.slice(0, 6);
+  const line = e => {
+    const amt = e.delta ? `<span class="amt ${e.delta > 0 ? 'plus' : 'minus'}">${e.delta > 0 ? '+' : '−'}${Math.abs(e.delta)}</span><span class="bal">${esc(e.balance + ' left')}</span>`
+      : e.type === 'paid' ? `<span class="amt paid">${esc(money(e.rate))}</span><span class="bal">paid</span>` : '';
+    return `<li class="led"><div class="grow stack-sm"><span class="lt">${esc(eventText(e))}</span>
+      <span class="small muted">${esc(fmtStamp(e.at))}${e.by === 'coach' ? ' · by Coach KJ' : ''}</span></div>${amt ? `<div class="led-amt">${amt}</div>` : ''}</li>`;
+  };
+  return `<section class="card" aria-labelledby="acct-h">
+    <div class="row between"><h2 class="h3" id="acct-h">Your account</h2>${credits() || rows.some(e => e.delta) ? `<span class="tag tag-gold">${esc(plural(credits(), 'package lesson'))} left</span>` : ''}</div>
+    <p class="small muted">Every package lesson added (+) or used (−), and every payment, with the date and time.</p>
+    ${rows.length ? `<ul class="ledger">${shown.map(line).join('')}</ul>` : '<p class="empty">Nothing yet.</p>'}
+    ${rows.length > 6 ? `<button class="link-btn" data-act="allHist">${st.showAll ? 'Show less' : `Show all ${rows.length}`}</button>` : ''}
+  </section>`;
 }
 const credits = () => Math.max(0, Number(st.link && st.link.credits) || 0);
 const upcoming = () => st.lessons.filter(l => l.date >= todayStr() && hoursUntil(l.date, l.time) > -1).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
@@ -113,6 +134,7 @@ function homeScreen() {
   </section>
   ${list.length ? `<section class="card"><h2 class="h3">Your lessons</h2>${list.map(lessonRow).join('<div class="divider"></div>')}
     <p class="small muted">Move or cancel up to 24 hours before your lesson.</p></section>` : ''}
+  ${accountCard()}
   ${coachCardHTML(s)}
   ${s.location || s.hoursText || s.coachPhone ? `<section class="card dark">
     ${s.location || s.hoursText ? `<div class="row" style="align-items:flex-start"><span style="color:var(--ball)">${ICON.pin}</span>
@@ -318,6 +340,7 @@ app.addEventListener('click', async e => {
   else if (act === 'confirm') confirmBooking();
   else if (act === 'move' && lesson) { st.moving = lesson; st.flash = ''; startPicking(); }
   else if (act === 'cancel' && lesson) { st.cancelling = lesson; go('cancelConfirm'); }
+  else if (act === 'allHist') { st.showAll = !st.showAll; render(); }
   else if (act === 'doMove') doMove();
   else if (act === 'doCancel') doCancel();
   else if (act === 'ics') saveIcs(st.lesson.name, st.date, st.time, st.lesson.minutes);
@@ -356,7 +379,7 @@ async function doMove() {
   if (st.busy || !st.moving) return;
   st.busy = true; st.error = ''; render();
   try {
-    await api.moveLesson(token, st.moving, st.date, st.time);
+    await api.moveLesson(token, st.link, st.moving, st.date, st.time);
     const msg = `Moved to ${fmtDate(st.date)} · ${fmtTime(st.time)}.`;
     st.moving = null; await refreshMine();
     st.busy = false; st.flash = msg; go('home');
@@ -375,7 +398,7 @@ async function doCancel() {
   st.busy = true; st.error = ''; render();
   try {
     const l = st.cancelling;
-    await api.cancelLesson(token, l);
+    await api.cancelLesson(token, st.link, l);
     st.cancelling = null; await refreshMine();
     st.busy = false; st.flash = `Your ${fmtDate(l.date)} lesson is cancelled.`; go('home');
   } catch (e) {
