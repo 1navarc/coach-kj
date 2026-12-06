@@ -69,6 +69,7 @@ function draftFrom(s) {
     venmoHandle: s.venmoHandle ? '@' + venmoHandle(s.venmoHandle) : '', checkName: s.checkName || '', location: s.location || '',
     hoursText: s.hoursText || '', coachPhone: s.coachPhone || '', bio: s.bio || '', baseRate: String(s.baseRate || 100),
     cancelPolicy: policyOf(s).map(r => ({ hours: String(r.hours), pct: String(r.pct) })),
+    thankYou: s.thankYou !== false, thankYouText: s.thankYouText || '',
     availability: Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map(d => [String(d), (s.availability[String(d)] || []).slice().sort()])),
     lessonTypes: s.lessonTypes.map(l => ({ ...l }))
   };
@@ -173,7 +174,8 @@ function schedTab() {
       body = bs.map(b => `<div class="booked"><div class="stack-sm"><span class="who">${esc(nameOf(b, map))}</span>
         <span class="what">${esc(fmtTime(b.time))}–${esc(fmtTime(endTime(b.time, b.minutes)))} · ${esc(b.lessonName || 'Lesson')} · ${esc(money(b.rate))}${b.createdBy === 'customer' ? ' · booked online' : ''}</span>
         ${b.createdAt ? `<span class="what" style="font-size:12px">Booked ${esc(fmtStamp(b.createdAt))}${b.movedAt ? ` · moved ${esc(fmtStamp(b.movedAt))}` : ''}</span>` : ''}</div>
-        <div class="row between">${payTag(b)}<button class="btn btn-line btn-sm btn-auto" data-act="cancelBk" data-id="${esc(b.id)}">Cancel</button></div></div>`).join('')
+        <div class="row between">${payTag(b)}<button class="btn btn-line btn-sm btn-auto" data-act="cancelBk" data-id="${esc(b.id)}">Cancel</button></div>
+        ${takenRow(b, map)}</div>`).join('')
         + `<button class="link-btn" style="align-self:flex-start;padding:4px 0" data-act="add" data-t="${t}">+ Add another player</button>`;
     } else if (blocked.has(t)) {
       body = `<div class="row" style="gap:8px"><span class="blockedrow">Blocked off</span><button class="mini" data-act="unblock" data-t="${t}">Unblock</button></div>`;
@@ -345,6 +347,19 @@ function adjustSheet(c) {
   });
 }
 
+// "Taken" button on a lesson (today or earlier). With thank-you texts on, the button also opens Messages with the note written.
+function takenRow(b, map) {
+  if (b.taken) return `<div class="row between"><span class="tag tag-paid">${ICON.check}Taken${b.takenAt ? ' · ' + esc(fmtStamp(b.takenAt)) : ''}</span>
+    <button class="link-btn" style="padding:4px 0" data-act="untake" data-id="${esc(b.id)}">Undo</button></div>`;
+  if (b.date > todayStr()) return '';
+  const c = map[b.customerId], s = st.settings;
+  const thanks = s.thankYou !== false && c && c.phone && s.thankYouText
+    ? smsHref(c.phone, s.thankYouText.replace(/\{first\}/g, firstName(c.name))) : '';
+  return thanks
+    ? `<a class="btn btn-navy btn-sm" href="${esc(thanks)}" data-act="taken" data-id="${esc(b.id)}">${ICON.check}Taken · text thanks</a>`
+    : `<button class="btn btn-navy btn-sm" data-act="taken" data-id="${esc(b.id)}">${ICON.check}Mark taken</button>`;
+}
+
 // ---------- Customers ----------
 function custTab() {
   const q = st.search.trim().toLowerCase();
@@ -408,6 +423,12 @@ function setTab() {
       <button class="mini" data-act="rmRule" data-i="${i}" aria-label="Remove rule">✕</button></div>`).join('') || '<p class="small muted">No rules: cancelling is always free.</p>'}
     ${d.cancelPolicy.length < 3 ? `<button class="btn btn-line btn-sm" data-act="addRule">${ICON.plus}Add a rule</button>` : ''}
     <p class="small" style="font-weight:600">${esc(policyText(policyOf({ cancelPolicy: d.cancelPolicy })))}</p>
+  </section>
+  <section class="card">
+    <div class="stack-sm"><h2 class="h3">After a lesson</h2><p class="small muted">In Schedule, tap Taken on a lesson to mark it done (time-stamped). With this on, it also opens Messages with a thank-you note ready to send.</p></div>
+    <label class="checkrow"><input type="checkbox" data-bindcheck="thankYou" ${d.thankYou ? 'checked' : ''}><span>Offer a thank-you text when I mark a lesson taken</span></label>
+    <div class="field"><label for="set-thankYouText">Thank-you message ({first} becomes their first name)</label>
+      <textarea id="set-thankYouText" data-bind="thankYouText" rows="2">${esc(d.thankYouText)}</textarea></div>
   </section>
   <section class="card">
     <h2 class="h3">Lesson types</h2>
@@ -692,6 +713,7 @@ app.addEventListener('input', e => {
   const el = e.target;
   if (el.dataset.in === 'search') { st.search = el.value; render(); return; }
   if (el.dataset.bind) { st.draft[el.dataset.bind] = el.value; markDirty(); return; }
+  if (el.dataset.bindcheck) { st.draft[el.dataset.bindcheck] = el.checked; markDirty(); return; }
   if (el.dataset.pol != null) { st.draft.cancelPolicy[Number(el.dataset.pol)][el.dataset.k] = el.value.replace(/\D/g, ''); markDirty(); return; }
   if (el.dataset.lt != null) {
     const l = st.draft.lessonTypes[Number(el.dataset.lt)];
@@ -734,6 +756,8 @@ app.addEventListener('click', async e => {
       }
       case 'reminders': await remindersSheet(); break;
       case 'rainOut': await rainOut(); break;
+      case 'taken': if (!bk) return; await api.markTaken(bk, true); toast(`Marked taken · ${fmtTime(bk.time)} ${nameOf(bk, custById())}`); break;
+      case 'untake': if (!bk) return; await api.markTaken(bk, false); toast('Taken mark removed.'); break;
       case 'billMonth': st.bill.month = addMonths(st.bill.month, Number(el.dataset.n)); st.bill.marking = null; render(); break;
       case 'billOpen': st.bill.open[el.dataset.cid] = !st.bill.open[el.dataset.cid]; render(); break;
       case 'billMark': st.bill.marking = el.dataset.cid; render(); break;
@@ -791,8 +815,9 @@ async function saveSettings() {
   const cancelPolicy = policyOf({ cancelPolicy: d.cancelPolicy });
   await api.saveSettings({
     venmoHandle: venmoHandle(d.venmoHandle), checkName: d.checkName.trim(), location: d.location.trim(), hoursText: d.hoursText.trim(),
-    coachPhone: d.coachPhone.trim(), bio: d.bio.trim(), availability: d.availability, lessonTypes: types, baseRate, cancelPolicy
+    coachPhone: d.coachPhone.trim(), bio: d.bio.trim(), availability: d.availability, lessonTypes: types, baseRate, cancelPolicy,
+    thankYou: !!d.thankYou, thankYouText: String(d.thankYouText || '').trim()
   });
-  st.dirty = false; st.draft = draftFrom({ ...st.settings, venmoHandle: venmoHandle(d.venmoHandle), checkName: d.checkName, location: d.location, hoursText: d.hoursText, coachPhone: d.coachPhone, bio: d.bio, availability: d.availability, lessonTypes: types, baseRate, cancelPolicy });
+  st.dirty = false; st.draft = draftFrom({ ...st.settings, venmoHandle: venmoHandle(d.venmoHandle), checkName: d.checkName, location: d.location, hoursText: d.hoursText, coachPhone: d.coachPhone, bio: d.bio, availability: d.availability, lessonTypes: types, baseRate, cancelPolicy, thankYou: !!d.thankYou, thankYouText: d.thankYouText });
   render(); toast('Settings saved.');
 }

@@ -275,6 +275,13 @@ async function fireApi() {
       await batch.commit();
     },
     async getHistoryRange(from, to) { return rows(await getDocs(range('history', from, to))); },
+    // Mark a lesson as taken (or undo it), time-stamped.
+    async markTaken(bk, taken) {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'bookings', bk.id), taken ? { taken: true, takenAt: serverTimestamp() } : { taken: false, takenAt: null });
+      log(batch, lessonEvent(taken ? 'taken' : 'untaken', 'coach', bk));
+      await batch.commit();
+    },
     // Block or unblock a whole hour (its four 15-minute blocks), never touching a booked block.
     async blockSlot(date, time) {
       const batch = writeBatch(db), day = await readDay(date);
@@ -499,6 +506,10 @@ function demoApi() {
       notify();
     },
     async getHistoryRange(from, to) { return list('history').filter(e => e.date && e.date >= from && e.date <= to); },
+    async markTaken(bk, taken) {
+      const st = fresh(); Object.assign(st.bookings[bk.id], taken ? { taken: true, takenAt: now() } : { taken: false, takenAt: null });
+      log(st, lessonEvent(taken ? 'taken' : 'untaken', 'coach', bk)); notify();
+    },
     async blockSlot(date, time) {
       const st = fresh();
       blockTimes(time, 60).forEach(t => { const id = slotKey(date, t); if (!st.slots[id]) st.slots[id] = { date, time: t, blocked: true }; });

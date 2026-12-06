@@ -24,6 +24,9 @@ export const DEFAULT_SETTINGS = {
   },
   blockedDays: [],
   baseRate: 100, // dollars per hour; a lesson's price follows its length
+  // Thank-you text offered when KJ marks a lesson taken ({first} = their first name).
+  thankYou: true,
+  thankYouText: 'Thanks for the great lesson today, {first}! See you next time. – Coach KJ',
   // Late-cancel charges: "less than N hours before the lesson → charge P%". Earlier than all of them is free.
   cancelPolicy: [{ hours: 2, pct: 100 }, { hours: 24, pct: 50 }]
 };
@@ -144,7 +147,7 @@ export function fmtStamp(v) {
   return d.toLocaleString('en-US', { timeZone: HST, weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 // Event types a customer also sees on their own link.
-export const CUSTOMER_EVENTS = ['booked', 'moved', 'cancelled', 'paid', 'unpaid', 'package_added', 'package_removed', 'adjustment', 'bill_paid'];
+export const CUSTOMER_EVENTS = ['booked', 'moved', 'cancelled', 'paid', 'unpaid', 'package_added', 'package_removed', 'adjustment', 'bill_paid', 'taken', 'untaken'];
 export const CANCEL_REASONS = ['Rain / weather', 'Customer cancelled', 'Coach cancelled', 'Sick', 'Other'];
 export const CUSTOMER_REASONS = ['Can’t make it', 'Sick', 'Weather', 'Other'];
 const PAY = { venmo: 'Venmo', cash: 'cash', check: 'check', package: 'package', bill: 'monthly bill' };
@@ -175,6 +178,8 @@ export function eventText(e) {
     case 'bill_paid': return `Paid ${e.monthLabel || 'monthly'} bill · ${money(e.amount)} by ${PAY[e.method] || e.method}` + (e.creditUsed ? ` (+ ${money(e.creditUsed)} credit used)` : '');
     case 'paid': return `Paid ${money(e.rate)} by ${PAY[e.method] || e.method} for ${lesson}`;
     case 'unpaid': return `Payment undone for ${lesson}`;
+    case 'taken': return `Lesson taken: ${lesson}`;
+    case 'untaken': return `"Taken" mark removed: ${lesson}`;
     case 'package_added': return `Bought a ${e.size}-lesson package · ${money(e.amount)} by ${PAY[e.method] || e.method}`;
     case 'package_removed': return `${e.size}-lesson package removed`;
     case 'customer_added': return `Added as a customer at ${money(e.rate)} a lesson`;
