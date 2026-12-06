@@ -1,0 +1,39 @@
+# Coach KJ Tennis Pro
+
+Phone-first booking site for Coach KJ, on Firebase Hosting and Firestore. Plain HTML, CSS and JS with no build step.
+
+## Pages
+- `/` is the public home page. It has a "Text KJ to get your link" button.
+- `/c/<token>` is each customer's private booking link. Their rate is built in. They pick a time, then choose Venmo, cash, check, or a prepaid package lesson. Under **Your lessons** they can move or cancel up to 24 hours ahead, and add each lesson to their phone calendar with reminders the day before and 1 hour before.
+- `/coach` is the coach backend (Google sign-in) with four tabs:
+  - **Who paid:** weekly collected and owed totals, packages sold, plus Mark paid, which stamps today's date.
+  - **Schedule:** week view, add lessons, block times or days, and **Text tomorrow's reminders** (opens Messages with each reminder written).
+  - **Customers:** rates, "Text link", and lesson packages that count down as they're used.
+  - **Settings:** Venmo handle, location, hours, availability and lesson types.
+
+The first Google account to sign in at `/coach` is asked to claim the site. After that, only that account can open the backend. **Sign in yourself right after the first deploy.**
+
+## Put it live (first time)
+```
+cd ~/coach-kj && chmod +x setup.sh && ./setup.sh
+```
+This creates the Firebase project `coachkj-tennis` (pass another id if that one is taken), the web app and the database, then deploys. After that:
+1. Turn on Google sign-in: Firebase console → Authentication → Sign-in method → Google → Enable.
+2. Open `https://<project>.web.app/coach`, sign in, and tap "Yes, I'm the coach".
+3. In Settings, add your mobile, court location, hours and teaching hours.
+4. In Customers, add each player and their rate, then tap **Text link**.
+
+## Updates after that
+```
+cd ~/coach-kj && firebase deploy --only firestore:rules,hosting
+```
+
+## CoachKJ.net
+1. Firebase console → Hosting → Add custom domain → `coachkj.net` (and `www.coachkj.net`). Add the DNS records it shows at your domain registrar.
+2. Then go to Authentication → Settings → Authorized domains → add `coachkj.net`, so coach sign-in works there.
+
+## Notes
+- All dates and times are Hawaii time.
+- Each start time can only be booked once online. You can add a second player to a slot yourself from Schedule.
+- Venmo can't report payments back to the site, so you tap **Mark paid** when the money shows up (same for cash and check).
+- Without a Firebase config, the site runs in demo mode and saves only in that browser.

@@ -1,0 +1,544 @@
+// Coach backend: Who paid, Schedule, Customers, Settings.
+import { getApi, isDemo } from './data.js';
+import {
+  esc, barHTML, ICON, lessonById, todayStr, addDays, dowOf, weekStart, fmtDate, fmtTime, money, firstName, initials,
+  smsHref, linkUrl, copyText, toast, venmoHandle, DOW, DOW_LONG
+} from './common.js';
+
+const app = document.getElementById('app');
+const sheetRoot = document.getElementById('sheet');
+const st = {
+  phase: 'loading', user: null, tab: 'paid', week: weekStart(todayStr()), day: todayStr(), filter: 'all', search: '',
+  marking: null, settings: null, customers: [], bookings: [], unpaid: [], slots: [], links: {}, packages: [], draft: null, dirty: false, err: ''
+};
+let api;
+const subs = {};
+const METHOD = { venmo: 'Venmo', cash: 'Cash', check: 'Check', package: 'Package' };
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const creditsOf = c => Math.max(0, Number(((c && st.links[c.token]) || {}).credits) || 0);
+const HOURS = Array.from({ length: 15 }, (_, i) => `${String(i + 6).padStart(2, '0')}:00`);
+
+init();
+
+async function init() {
+  try { api = await getApi(); } catch (e) { console.error(e); st.phase = 'error'; return render(); }
+  api.onAuth(async user => {
+    st.user = user;
+    stopData();
+    if (!user) { st.phase = 'signin'; return render(); }
+    try {
+      const role = await api.ownerStatus(user);
+      st.phase = role === 'coach' ? 'ready' : role === 'unclaimed' ? 'claim' : 'denied';
+      if (st.phase === 'ready') startData();
+    } catch (e) { console.error(e); st.phase = 'error'; }
+    render();
+  });
+}
+
+// ---------- data ----------
+function fail(e) { console.error(e); st.err = 'Lost connection to the database. Pull down to refresh.'; render(); }
+function startData() {
+  subs.settings = api.watchSettings(s => {
+    st.settings = s;
+    if (!st.dirty) st.draft = draftFrom(s);
+    render();
+  }, fail);
+  subs.customers = api.watchCustomers(c => { st.customers = c; render(); }, fail);
+  subs.unpaid = api.watchUnpaid(b => { st.unpaid = b; render(); }, fail);
+  subs.links = api.watchLinks(l => { st.links = Object.fromEntries(l.map(x => [x.id, x])); render(); }, fail);
+  subWeek();
+}
+function subWeek() {
+  ['bookings', 'slots', 'packages'].forEach(k => { if (subs[k]) subs[k](); });
+  const from = st.week, to = addDays(st.week, 6);
+  subs.bookings = api.watchBookings(from, to, b => { st.bookings = b; render(); }, fail);
+  subs.slots = api.watchSlots(from, to, s => { st.slots = s; render(); }, fail);
+  subs.packages = api.watchPackages(from, to, p => { st.packages = p; render(); }, fail);
+}
+function stopData() { Object.values(subs).forEach(fn => { try { fn && fn(); } catch { /* ignore */ } }); Object.keys(subs).forEach(k => delete subs[k]); }
+
+function draftFrom(s) {
+  return {
+    venmoHandle: s.venmoHandle ? '@' + venmoHandle(s.venmoHandle) : '', checkName: s.checkName || '', location: s.location || '',
+    hoursText: s.hoursText || '', coachPhone: s.coachPhone || '', bio: s.bio || '',
+    availability: Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map(d => [String(d), (s.availability[String(d)] || []).slice().sort()])),
+    lessonTypes: s.lessonTypes.map(l => ({ ...l }))
+  };
+}
+
+const byDateTime = (a, b) => (a.date + a.time).localeCompare(b.date + b.time);
+const custById = () => Object.fromEntries(st.customers.map(c => [c.id, c]));
+const nameOf = (b, map) => (map[b.customerId] && map[b.customerId].name) || b.name || 'Customer';
+
+// ---------- shared pieces ----------
+function weekNav() {
+  const label = `${fmtDate(st.week, 'md')} – ${fmtDate(addDays(st.week, 6), 'md')}`;
+  const isThis = st.week === weekStart(todayStr());
+  return `<div class="weeknav">
+    <button class="navbtn" data-act="week" data-n="-1" aria-label="Previous week">${ICON.back}</button>
+    <span class="wk">${esc(label)}${isThis ? '<br><span class="small muted">This week</span>' : ''}</span>
+    <button class="navbtn" data-act="week" data-n="1" aria-label="Next week">${ICON.next}</button>
+  </div>${isThis ? '' : '<button class="link-btn" data-act="thisWeek">Jump to this week</button>'}`;
+}
+function payTag(b) {
+  if (b.status === 'paid' && b.paidMethod === 'package') return `<span class="tag tag-gold">${ICON.check}Package lesson</span>`;
+  if (b.status === 'paid') return `<span class="tag tag-paid">${ICON.check}Paid ${esc(fmtDate(b.paidOn || b.date))} · ${esc(METHOD[b.paidMethod] || 'Paid')}</span>`;
+  const t = b.method === 'cash' ? 'Cash at lesson' : b.method === 'check' ? 'Check at lesson' : 'Not paid';
+  return `<span class="tag tag-owed">${ICON.clock}${t}</span>`;
+}
+
+// ---------- Who paid ----------
+function payRow(b, map) {
+  const c = map[b.customerId];
+  const line = `${b.lessonName || 'Lesson'} · ${fmtDate(b.date)} · ${fmtTime(b.time)} · ${money(b.rate)}`;
+  let actions = '';
+  if (b.status === 'paid' && b.paidMethod === 'package') {
+    actions = `<span class="small muted">Prepaid with a package${c ? ` · ${esc(plural(creditsOf(c), 'lesson'))} left` : ''}</span>`;
+  } else if (b.status === 'paid') {
+    actions = `<div class="row between"><span class="small muted">${b.paidMethod === 'venmo' ? 'Check Venmo shows it' : 'Recorded'}</span>
+      <button class="btn btn-line btn-sm btn-auto" data-act="unpay" data-id="${esc(b.id)}">Undo</button></div>`;
+  } else if (st.marking === b.id) {
+    actions = `<div class="picker"><span class="small" style="font-weight:600">Paid how? (dated today, ${esc(fmtDate(todayStr()))})</span>
+      <div class="grid3">${['venmo', 'cash', 'check'].map(m => `<button class="btn btn-line btn-sm" style="color:var(--blue);border-color:var(--blue)" data-act="paid" data-m="${m}" data-id="${esc(b.id)}">${METHOD[m]}</button>`).join('')}</div>
+      <button class="link-btn" data-act="cancelMark">Cancel</button></div>`;
+  } else {
+    const remind = c && c.phone
+      ? `<a class="btn btn-line btn-sm" href="${esc(smsHref(c.phone, `Hi ${firstName(c.name)}! Friendly reminder from Coach KJ: ${money(b.rate)} for your ${fmtDate(b.date, 'md')} lesson.${st.settings.venmoHandle ? ` Venmo @${venmoHandle(st.settings.venmoHandle)},` : ''} cash or check all work. Thank you!`))}">Text reminder</a>`
+      : `<button class="btn btn-line btn-sm" disabled title="Add their mobile number in Customers">No phone saved</button>`;
+    actions = `<div class="grid2"><button class="btn btn-navy btn-sm" data-act="mark" data-id="${esc(b.id)}">Mark paid</button>${remind}</div>`;
+  }
+  return `<article class="item"><div class="stack-sm"><div class="item-top"><span class="name">${esc(nameOf(b, map))}</span>${payTag(b)}</div>
+    <span class="small muted">${esc(line)}</span></div>${actions}</article>`;
+}
+function paidTab() {
+  const map = custById();
+  const wk = st.bookings.slice().sort(byDateTime);
+  const paid = wk.filter(b => b.status === 'paid'), owed = wk.filter(b => b.status !== 'paid');
+  const sum = a => a.reduce((t, b) => t + (Number(b.rate) || 0), 0);
+  const shown = st.filter === 'all' ? wk : st.filter === 'paid' ? paid : owed;
+  const older = st.unpaid.filter(b => b.date < st.week).sort(byDateTime);
+  const pkgs = st.packages.slice().sort((a, b) => String(a.paidOn).localeCompare(String(b.paidOn)));
+  const cashPaid = paid.filter(b => b.paidMethod !== 'package');
+  const collected = sum(cashPaid) + pkgs.reduce((t, p) => t + (Number(p.amount) || 0), 0);
+  const pkgRows = st.filter === 'owed' ? '' : pkgs.map(p => `<article class="item pkg"><div class="stack-sm"><div class="item-top"><span class="name">${esc(p.name || 'Customer')}</span>
+      <span class="tag tag-paid">${ICON.check}Paid ${esc(fmtDate(p.paidOn))} · ${esc(METHOD[p.method] || '')}</span></div>
+      <span class="small muted">${esc(Number(p.size) || 0)}-lesson package · ${esc(money(p.amount))}</span></div>
+      <div class="row between"><span class="small muted">Lessons added to their balance</span>
+      <button class="btn btn-line btn-sm btn-auto" data-act="rmPkg" data-pid="${esc(p.id)}">Undo</button></div></article>`).join('');
+  const seg = [['all', 'All'], ['paid', 'Paid'], ['owed', 'Unpaid']].map(([k, l]) => `<button aria-pressed="${st.filter === k}" data-act="filter" data-f="${k}">${l}</button>`).join('');
+  return `<main class="main">
+  <h1 class="title">Who paid</h1>
+  ${weekNav()}
+  <div class="tiles">
+    <div class="tile paid"><span class="small" style="font-weight:600">Collected</span><b>${money(collected)}</b><span class="small">${plural(cashPaid.length, 'lesson')}${pkgs.length ? ` + ${plural(pkgs.length, 'package')}` : ' paid'}</span></div>
+    <div class="tile owed"><span class="small" style="font-weight:600">Still owed</span><b>${money(sum(owed))}</b><span class="small">${owed.length} unpaid</span></div>
+  </div>
+  <div class="seg" role="group" aria-label="Filter lessons">${seg}</div>
+  ${pkgRows ? `<h2 class="label">Packages sold</h2><div class="list">${pkgRows}</div><h2 class="label">Lessons</h2>` : ''}
+  <div class="list">${shown.length ? shown.map(b => payRow(b, map)).join('') : `<p class="empty">${wk.length ? 'Nothing here for this filter.' : 'No lessons booked this week yet.'}</p>`}</div>
+  ${older.length ? `<h2 class="label" style="margin-top:6px">Still owed from earlier weeks</h2><div class="list">${older.map(b => payRow(b, map)).join('')}</div>` : ''}
+</main>`;
+}
+
+// ---------- Schedule ----------
+function schedTab() {
+  const s = st.settings, map = custById(), today = todayStr();
+  const days = [0, 1, 2, 3, 4, 5, 6].map(i => addDays(st.week, i));
+  if (!days.includes(st.day)) st.day = days.includes(today) ? today : days[0];
+  const strip = days.map(d => {
+    const n = st.bookings.filter(b => b.date === d).length;
+    return `<button aria-pressed="${d === st.day}" data-act="day" data-d="${d}" aria-label="${esc(fmtDate(d, 'long'))}, ${n} lesson${n === 1 ? '' : 's'}">
+      <span class="wd">${DOW[dowOf(d)]}</span><span class="wn">${Number(d.slice(8))}</span><span class="wc" aria-hidden="true">${'•'.repeat(Math.min(n, 4))}</span></button>`;
+  }).join('');
+  const dayB = st.bookings.filter(b => b.date === st.day).sort(byDateTime);
+  const blocked = new Set(st.slots.filter(x => x.date === st.day && x.blocked).map(x => x.time));
+  const dayBlocked = s.blockedDays.includes(st.day);
+  const avail = s.availability[String(dowOf(st.day))] || [];
+  const timesAll = [...new Set([...avail, ...dayB.map(b => b.time), ...blocked])].sort();
+  const rows = timesAll.map(t => {
+    const bs = dayB.filter(b => b.time === t);
+    let body;
+    if (bs.length) {
+      body = bs.map(b => `<div class="booked"><div class="stack-sm"><span class="who">${esc(nameOf(b, map))}</span>
+        <span class="what">${esc(b.lessonName || 'Lesson')} · ${esc(money(b.rate))}${b.createdBy === 'customer' ? ' · booked online' : ''}</span></div>
+        <div class="row between">${payTag(b)}<button class="btn btn-line btn-sm btn-auto" data-act="cancelBk" data-id="${esc(b.id)}">Cancel</button></div></div>`).join('')
+        + `<button class="link-btn" style="align-self:flex-start;padding:4px 0" data-act="add" data-t="${t}">+ Add another player</button>`;
+    } else if (blocked.has(t)) {
+      body = `<div class="row" style="gap:8px"><span class="blockedrow">Blocked off</span><button class="mini" data-act="unblock" data-t="${t}">Unblock</button></div>`;
+    } else if (dayBlocked) {
+      body = `<span class="blockedrow">Day blocked</span>`;
+    } else {
+      body = `<div class="row" style="gap:8px"><button class="open" data-act="add" data-t="${t}">${ICON.plus}Open — add</button>
+        <button class="mini" data-act="block" data-t="${t}" aria-label="Block ${esc(fmtTime(t))}">Block</button></div>`;
+    }
+    return `<div class="ag-row"><span class="ag-time">${esc(fmtTime(t))}</span><div class="ag-body">${body}</div></div>`;
+  }).join('');
+  const n = dayB.length;
+  return `<main class="main">
+  <div class="row between"><h1 class="title">Schedule</h1><button class="btn btn-ball btn-sm btn-auto" data-act="add">${ICON.plus}Add lesson</button></div>
+  <button class="btn btn-navy" data-act="reminders">${ICON.msg}Text tomorrow's reminders</button>
+  ${weekNav()}
+  <div class="week">${strip}</div>
+  <div class="row between"><p class="h3">${esc(fmtDate(st.day))}${st.day === today ? ' (today)' : ''} · ${n} lesson${n === 1 ? '' : 's'}</p>
+    <button class="mini" data-act="${dayBlocked ? 'unblockDay' : 'blockDay'}">${dayBlocked ? 'Unblock day' : 'Block day'}</button></div>
+  ${dayBlocked ? '<p class="error" style="background:var(--soft);color:var(--muted)">This day is blocked off. Customers can’t book it.</p>' : ''}
+  <div class="agenda">${rows || `<p class="empty">No lesson hours set for ${DOW_LONG[dowOf(st.day)]}s. Add hours in Settings, or tap Add lesson.</p>`}</div>
+  <p class="center small muted">Customers' online bookings show up here on their own.</p>
+</main>`;
+}
+
+// ---------- Customers ----------
+function custTab() {
+  const q = st.search.trim().toLowerCase();
+  const list = st.customers.filter(c => !q || c.name.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name));
+  const rows = list.map(c => {
+    const l = lessonById(st.settings, c.lessonTypeId);
+    const body = `Hi ${firstName(c.name)}! Here's your booking link for Coach KJ Tennis Pro: ${linkUrl(c.token)} Pick a time and pay right from your phone.`;
+    return `<article class="item"><div class="cust"><span class="avatar" aria-hidden="true">${esc(initials(c.name))}</span>
+      <div class="grow stack-sm"><span class="name">${esc(c.name)}</span><span class="small muted">${esc(l.name)}${c.phone ? ' · ' + esc(c.phone) : ''}</span>
+        ${creditsOf(c) ? `<span><span class="tag tag-gold">${esc(plural(creditsOf(c), 'package lesson'))} left</span></span>` : ''}</div>
+      <div class="rate"><b>${esc(money(c.rate))}</b><span>per lesson</span></div></div>
+      <div class="custbtns"><a class="btn btn-navy btn-sm" href="${esc(smsHref(c.phone, body))}">${ICON.msg}Text link</a>
+      <button class="btn btn-line btn-sm" data-act="copyLink" data-id="${esc(c.id)}">${ICON.copy}Copy</button>
+      <button class="btn btn-line btn-sm" data-act="editCust" data-id="${esc(c.id)}">Edit</button></div></article>`;
+  }).join('');
+  return `<main class="main">
+  <div class="row between"><h1 class="title">Customers</h1><button class="btn btn-ball btn-sm btn-auto" data-act="newCust">${ICON.plus}Add</button></div>
+  <p class="muted">Each person gets their own link with their rate built in.</p>
+  ${st.customers.length > 4 ? `<div class="field"><label class="sr" for="cust-search">Search customers</label><input id="cust-search" type="search" placeholder="Search by name" value="${esc(st.search)}" data-in="search"></div>` : ''}
+  <div class="list">${rows || (st.customers.length ? '<p class="empty">No one matches that search.</p>' : '<p class="empty">No customers yet. Tap Add to set up your first player and their rate.</p>')}</div>
+</main>`;
+}
+
+// ---------- Settings ----------
+function setTab() {
+  const d = st.draft;
+  const f = (key, label, extra = '', hint = '') => `<div class="field"><label for="set-${key}">${label}</label>
+    <input id="set-${key}" value="${esc(d[key])}" data-bind="${key}" ${extra}>${hint ? `<span class="hint">${hint}</span>` : ''}</div>`;
+  const avail = [1, 2, 3, 4, 5, 6, 0].map(day => `<div class="stack-sm" style="gap:6px"><span class="small" style="font-weight:700">${DOW_LONG[day]}</span>
+    <div class="hours">${HOURS.map(h => { const on = d.availability[String(day)].includes(h); const lab = fmtTime(h).replace(':00', '').replace(' ', '').toLowerCase();
+      return `<button class="chip" aria-pressed="${on}" data-act="hour" data-day="${day}" data-h="${h}" aria-label="${DOW_LONG[day]} ${fmtTime(h)}">${lab}</button>`; }).join('')}</div></div>`).join('');
+  const types = d.lessonTypes.map((l, i) => `<div class="row" style="gap:8px;align-items:flex-end">
+    <div class="field grow"><label for="lt-n-${i}">Lesson</label><input id="lt-n-${i}" value="${esc(l.name)}" data-lt="${i}" data-k="name"></div>
+    <div class="field" style="width:88px"><label for="lt-m-${i}">Minutes</label><input id="lt-m-${i}" inputmode="numeric" value="${esc(l.minutes)}" data-lt="${i}" data-k="minutes"></div>
+    <button class="mini" data-act="rmType" data-i="${i}" aria-label="Remove ${esc(l.name)}" ${d.lessonTypes.length < 2 ? 'disabled' : ''}>✕</button></div>`).join('');
+  return `<main class="main">
+  <h1 class="title">Settings</h1>
+  <section class="card">
+    <h2 class="h3">Payments and contact</h2>
+    ${f('venmoHandle', 'Your Venmo', 'autocapitalize="off" autocomplete="off" placeholder="@your-venmo"')}
+    ${f('checkName', 'Checks payable to', 'placeholder="Your name"')}
+    ${f('coachPhone', 'Your mobile', 'type="tel" placeholder="(808) 555-0123"', 'For the "Text KJ" buttons customers see')}
+    ${f('location', 'Court location', 'placeholder="Court name and address"')}
+    ${f('hoursText', 'Hours (shown to customers)', 'placeholder="Mon–Sat, 7–11 AM and 3–7 PM"')}
+    <div class="field"><label for="set-bio">About you (next to your photo)</label>
+      <textarea id="set-bio" data-bind="bio" rows="3" placeholder="A line or two about your lessons">${esc(d.bio)}</textarea></div>
+  </section>
+  <section class="card">
+    <div class="stack-sm"><h2 class="h3">When customers can book</h2><p class="small muted">Tap the hours you teach each day.</p></div>
+    ${avail}
+  </section>
+  <section class="card">
+    <h2 class="h3">Lesson types</h2>
+    ${types}
+    <button class="btn btn-line btn-sm" data-act="addType">${ICON.plus}Add a lesson type</button>
+  </section>
+  <button class="btn btn-ball savebar" data-act="saveSettings" ${st.dirty ? '' : 'disabled'}>${st.dirty ? 'Save changes' : 'All changes saved'}</button>
+  <section class="card">
+    <h2 class="h3">Your site</h2>
+    <p class="small muted">Public page anyone can open:</p>
+    <p style="word-break:break-all;font-weight:600">${esc(location.origin)}/</p>
+    <button class="btn btn-line btn-sm" data-act="copySite">${ICON.copy}Copy site link</button>
+  </section>
+  <section class="card">
+    <p class="small muted">Signed in as ${esc(st.user ? st.user.email : '')}</p>
+    <button class="btn btn-line btn-sm" data-act="signOut">Sign out</button>
+  </section>
+</main>`;
+}
+
+// ---------- page ----------
+function tabsHTML() {
+  const t = (id, icon, label) => `<button data-act="tab" data-tab="${id}" ${st.tab === id ? 'aria-current="page"' : ''}>${icon}${label}</button>`;
+  return `<nav class="tabs" aria-label="Coach sections">${t('paid', ICON.cash, 'Who paid')}${t('sched', ICON.cal, 'Schedule')}${t('cust', ICON.people, 'Customers')}${t('set', ICON.gear, 'Settings')}</nav>`;
+}
+function gate(title, body, button) {
+  return `${barHTML({ sub: 'Coach backend' })}<main class="main"><section class="card"><h1 class="h2">${title}</h1>${body}${button}</section>
+    <a class="link-btn center" href="/">Go to the customer site</a></main>`;
+}
+function render() {
+  const a = document.activeElement;
+  const focusId = a && a.id, selStart = a && a.selectionStart;
+  let html = isDemo ? '<p class="demo">Demo mode — data is only saved in this browser</p>' : '';
+  if (st.phase === 'loading') html += '<p class="loading">Loading…</p>';
+  else if (st.phase === 'signin') html += gate('Coach sign in', '<p class="muted">Sign in with your Google account to see who paid, your schedule and your customers.</p>', '<button class="btn btn-ball" data-act="signIn">Sign in with Google</button>');
+  else if (st.phase === 'claim') html += gate('Set up your coach account', `<p class="muted">You're the first to sign in. Make <b>${esc(st.user.email)}</b> the coach account? Only this Google account will be able to open the backend.</p>`, '<button class="btn btn-ball" data-act="claim">Yes, I’m the coach</button><button class="btn btn-line btn-sm" data-act="signOut">Use a different account</button>');
+  else if (st.phase === 'denied') html += gate('Not the coach account', `<p class="muted">${esc(st.user.email)} can't open the coach backend.</p>`, '<button class="btn btn-line" data-act="signOut">Sign out</button>');
+  else if (st.phase === 'error') html += gate('Something went wrong', '<p class="muted">Couldn’t connect. Check your connection and reload.</p>', '<button class="btn btn-ball" onclick="location.reload()">Reload</button>');
+  else if (!st.settings) html += `${barHTML({ sub: 'Coach backend' })}<p class="loading">Loading your data…</p>`;
+  else {
+    const body = st.tab === 'paid' ? paidTab() : st.tab === 'sched' ? schedTab() : st.tab === 'cust' ? custTab() : setTab();
+    html += `${barHTML({ sub: 'Coach backend' })}${st.err ? `<p class="error" role="alert" style="margin:12px 16px 0">${esc(st.err)}</p>` : ''}${body}${tabsHTML()}`;
+  }
+  app.innerHTML = html;
+  if (focusId) {
+    const el = document.getElementById(focusId);
+    if (el) { el.focus(); try { if (selStart != null) el.setSelectionRange(selStart, selStart); } catch { /* not a text input */ } }
+  }
+}
+
+// ---------- sheets ----------
+function closeSheet() {
+  const onClose = sheetRoot._onClose;
+  sheetRoot._onClose = null;
+  sheetRoot.innerHTML = '';
+  if (onClose) onClose();
+}
+// In-page yes/no (phones and embedded previews don't always show confirm()).
+function ask(message, okLabel, danger) {
+  return new Promise(resolve => {
+    openSheet(`<p class="h3">${esc(message)}</p>
+      <button type="submit" class="btn ${danger ? 'btn-red' : 'btn-ball'}">${esc(okLabel)}</button>
+      <button type="button" class="link-btn" data-act="closeSheet">Never mind</button>`,
+    async () => { sheetRoot._onClose = null; closeSheet(); resolve(true); });
+    sheetRoot._onClose = () => resolve(false);
+  });
+}
+function openSheet(html, onSubmit, onChange) {
+  sheetRoot._onClose = null;
+  sheetRoot.innerHTML = `<div class="sheet-bg" data-close="1"><form class="sheet" role="dialog" aria-modal="true" novalidate>${html}</form></div>`;
+  const form = sheetRoot.querySelector('form');
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const btn = form.querySelector('[type=submit]');
+    if (btn) btn.disabled = true;
+    try { await onSubmit(form); } catch (err) { console.error(err); toast('Couldn’t save. Try again.'); if (btn) btn.disabled = false; }
+  });
+  if (onChange) form.addEventListener('change', e => onChange(form, e));
+  const first = form.querySelector('input,select');
+  if (first) setTimeout(() => first.focus(), 50);
+}
+sheetRoot.addEventListener('click', e => {
+  if (e.target.dataset.close || e.target.closest('[data-act=closeSheet]')) { e.preventDefault(); closeSheet(); return; }
+  const r = e.target.closest('[data-remind]');
+  if (r) setTimeout(() => { r.dataset.sent = '1'; r.innerHTML = `${ICON.check}Opened in Messages`; }, 300);
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && sheetRoot.innerHTML) closeSheet(); });
+
+function lessonOptions(selected) {
+  return st.settings.lessonTypes.map(l => `<option value="${esc(l.id)}" ${l.id === selected ? 'selected' : ''}>${esc(l.name)} (${esc(l.minutes)} min)</option>`).join('');
+}
+
+function customerSheet(c) {
+  const isNew = !c;
+  c = c || { name: '', phone: '', lessonTypeId: st.settings.lessonTypes[0].id, rate: '' };
+  openSheet(`<h2 class="h2">${isNew ? 'Add a customer' : 'Edit ' + esc(c.name)}</h2>
+    <div class="field"><label for="c-name">Name</label><input id="c-name" name="name" required autocomplete="off" value="${esc(c.name)}" placeholder="First and last name"></div>
+    <div class="field"><label for="c-phone">Mobile</label><input id="c-phone" name="phone" type="tel" value="${esc(c.phone)}" placeholder="For texting their link"></div>
+    <div class="grid2">
+      <div class="field"><label for="c-type">Lesson</label><select id="c-type" name="lessonTypeId">${lessonOptions(c.lessonTypeId)}</select></div>
+      <div class="field"><label for="c-rate">Rate per lesson ($)</label><input id="c-rate" name="rate" inputmode="decimal" required value="${esc(c.rate)}" placeholder="75"></div>
+    </div>
+    <p class="error" data-err hidden></p>
+    <button type="submit" class="btn btn-ball">${isNew ? 'Save customer' : 'Save changes'}</button>
+    ${isNew ? '' : `<div class="card" style="gap:8px;padding:14px"><div class="row between"><span class="h3">Lesson package</span>
+      <span class="tag ${creditsOf(c) ? 'tag-gold' : 'tag-info'}">${esc(plural(creditsOf(c), 'lesson'))} left</span></div>
+      <p class="small muted">They paid up front for several lessons. Each booking uses one.</p>
+      <button type="button" class="btn btn-line btn-sm" data-act="addPkg">${ICON.plus}Add a package</button></div>`}
+    ${isNew ? '' : '<button type="button" class="btn btn-red btn-sm" data-act="delCust">Delete customer</button>'}
+    <button type="button" class="link-btn" data-act="closeSheet">Cancel</button>`, async form => {
+    const name = form.name.value.trim(), rate = Number(String(form.rate.value).replace(/[$,\s]/g, ''));
+    const err = form.querySelector('[data-err]');
+    if (!name || !(rate > 0)) { err.textContent = !name ? 'Add their name.' : 'Add their rate, like 75.'; err.hidden = false; form.querySelector('[type=submit]').disabled = false; return; }
+    await api.saveCustomer({ id: c.id, token: c.token, name, phone: form.phone.value.trim(), lessonTypeId: form.lessonTypeId.value, rate });
+    closeSheet();
+    toast(isNew ? `${firstName(name)} added. Tap Text link to send it.` : 'Saved.');
+  });
+  if (!isNew) {
+    sheetRoot.querySelector('[data-act=addPkg]').addEventListener('click', e => { e.stopPropagation(); packageSheet(c); });
+    sheetRoot.querySelector('[data-act=delCust]').addEventListener('click', async e => {
+      e.stopPropagation();
+      if (!(await ask(`Delete ${c.name}? Their booking link will stop working. Past lessons stay in Who paid.`, 'Delete customer', true))) return;
+      try { await api.deleteCustomer(c); toast('Customer deleted.'); } catch (err) { console.error(err); toast('Couldn’t delete. Try again.'); }
+    });
+  }
+}
+
+function packageSheet(c) {
+  const rate = Number(c.rate) || 0;
+  openSheet(`<h2 class="h2">Package for ${esc(firstName(c.name))}</h2>
+    <p class="muted">Record a package they paid for. The lessons go on their balance, and their link lets them book with them.</p>
+    <div class="grid2">
+      <div class="field"><label for="p-size">Lessons</label><input id="p-size" name="size" inputmode="numeric" required value="6"></div>
+      <div class="field"><label for="p-amount">Price paid ($)</label><input id="p-amount" name="amount" inputmode="decimal" required value="${esc(rate * 6)}"></div>
+    </div>
+    <div class="field"><label for="p-method">Paid by</label><select id="p-method" name="method"><option value="venmo">Venmo</option><option value="cash">Cash</option><option value="check">Check</option></select></div>
+    <p class="small muted">Shows in Who paid as paid today, ${esc(fmtDate(todayStr()))}.</p>
+    <p class="error" data-err hidden></p>
+    <button type="submit" class="btn btn-ball">Add package</button>
+    <button type="button" class="link-btn" data-act="closeSheet">Cancel</button>`, async form => {
+    const size = Math.round(Number(form.size.value)), amount = Number(String(form.amount.value).replace(/[$,\s]/g, ''));
+    const err = form.querySelector('[data-err]');
+    if (!(size >= 1 && size <= 50) || !(amount >= 0)) { err.textContent = 'Check the number of lessons and the price.'; err.hidden = false; form.querySelector('[type=submit]').disabled = false; return; }
+    const had = creditsOf(c);
+    await api.addPackage(c, { size, amount, method: form.method.value });
+    closeSheet();
+    toast(`${firstName(c.name)} now has ${plural(had + size, 'package lesson')}.`);
+  }, (form, e) => {
+    if (e.target.name === 'size') { const n = Math.round(Number(form.size.value)); if (n > 0) form.amount.value = rate * n; }
+  });
+}
+
+async function remindersSheet() {
+  const tmr = addDays(todayStr(), 1);
+  const list = (await api.getBookings(tmr, tmr)).sort(byDateTime);
+  const map = custById(), s = st.settings;
+  const rows = list.map(b => {
+    const c = map[b.customerId], first = firstName((c && c.name) || b.name || '');
+    const token = (c && c.token) || b.token;
+    const owes = b.status !== 'paid' ? ` Your lesson is ${money(b.rate)}${s.venmoHandle ? ` (Venmo @${venmoHandle(s.venmoHandle)}, cash or check)` : ''}.` : '';
+    const body = `Hi ${first}! Reminder: tennis with Coach KJ tomorrow, ${fmtDate(tmr)} at ${fmtTime(b.time)}${s.location ? ` at ${s.location}` : ''}.${owes} See you on the court!${token ? ` Your lessons: ${linkUrl(token)}` : ''}`;
+    const btn = c && c.phone
+      ? `<a class="btn btn-navy btn-sm remind" href="${esc(smsHref(c.phone, body))}" data-remind="1">${ICON.msg}Text ${esc(first)}</a>`
+      : `<button type="button" class="btn btn-line btn-sm" disabled>No phone saved</button>`;
+    return `<div class="item"><div class="item-top"><span class="name">${esc((c && c.name) || b.name || 'Customer')}</span><span class="small muted">${esc(fmtTime(b.time))}</span></div>${btn}</div>`;
+  }).join('');
+  openSheet(`<h2 class="h2">Tomorrow's reminders</h2>
+    <p class="muted">${esc(fmtDate(tmr))} · ${esc(plural(list.length, 'lesson'))}${list.length ? '. Tap each one: Messages opens with the reminder written. Just hit send.' : ''}</p>
+    ${rows ? `<div class="list">${rows}</div>` : '<p class="empty">No lessons tomorrow.</p>'}
+    <button type="submit" class="btn btn-line">Done</button>`, async () => closeSheet());
+}
+
+function methodOptions(c) {
+  const n = creditsOf(c);
+  return `${n ? `<option value="package">Package (${n} left)</option>` : ''}<option value="venmo">Venmo</option><option value="cash">Cash</option><option value="check">Check</option>`;
+}
+
+function addLessonSheet(time) {
+  const custs = st.customers.slice().sort((a, b) => a.name.localeCompare(b.name));
+  if (!custs.length) {
+    openSheet(`<h2 class="h2">Add a customer first</h2><p class="muted">Lessons are booked for a customer, so add them (and their rate) first.</p>
+      <button type="submit" class="btn btn-ball">Go to Customers</button><button type="button" class="link-btn" data-act="closeSheet">Cancel</button>`,
+    async () => { closeSheet(); st.tab = 'cust'; render(); customerSheet(null); });
+    return;
+  }
+  const c0 = custs[0];
+  openSheet(`<h2 class="h2">Add a lesson</h2>
+    <div class="field"><label for="a-cust">Customer</label><select id="a-cust" name="customerId">${custs.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></div>
+    <div class="grid2">
+      <div class="field"><label for="a-date">Date</label><input id="a-date" name="date" type="date" required value="${esc(st.day)}"></div>
+      <div class="field"><label for="a-time">Time</label><input id="a-time" name="time" type="time" required step="900" value="${esc(time || '09:00')}"></div>
+    </div>
+    <div class="grid2">
+      <div class="field"><label for="a-type">Lesson</label><select id="a-type" name="lessonTypeId">${lessonOptions(c0.lessonTypeId)}</select></div>
+      <div class="field"><label for="a-rate">Rate ($)</label><input id="a-rate" name="rate" inputmode="decimal" required value="${esc(c0.rate)}"></div>
+    </div>
+    <div class="field"><label for="a-method">Paying by</label><select id="a-method" name="method">${methodOptions(c0)}</select></div>
+    <button type="submit" class="btn btn-ball">Add to schedule</button>
+    <button type="button" class="link-btn" data-act="closeSheet">Cancel</button>`, async form => {
+    const c = custs.find(x => x.id === form.customerId.value);
+    const l = lessonById(st.settings, form.lessonTypeId.value);
+    const date = form.date.value, t = form.time.value, rate = Number(String(form.rate.value).replace(/[$,\s]/g, ''));
+    if (!date || !t || !(rate >= 0)) { toast('Check the date, time and rate.'); form.querySelector('[type=submit]').disabled = false; return; }
+    await api.addBookingAsCoach({ token: c.token || '', customerId: c.id, name: firstName(c.name), lessonTypeId: l.id, lessonName: l.name,
+      minutes: Number(l.minutes) || 60, date, time: t.slice(0, 5), rate, method: form.method.value });
+    closeSheet();
+    st.day = date;
+    if (weekStart(date) !== st.week) { st.week = weekStart(date); subWeek(); }
+    st.tab = 'sched'; render(); toast('Lesson added.');
+  }, (form, e) => {
+    if (e.target.name === 'customerId') {
+      const c = custs.find(x => x.id === form.customerId.value);
+      if (c) { form.rate.value = c.rate; form.lessonTypeId.value = c.lessonTypeId; form.method.innerHTML = methodOptions(c); }
+    }
+  });
+}
+
+// ---------- events ----------
+app.addEventListener('input', e => {
+  const el = e.target;
+  if (el.dataset.in === 'search') { st.search = el.value; render(); return; }
+  if (el.dataset.bind) { st.draft[el.dataset.bind] = el.value; markDirty(); return; }
+  if (el.dataset.lt != null) {
+    const l = st.draft.lessonTypes[Number(el.dataset.lt)];
+    l[el.dataset.k] = el.dataset.k === 'minutes' ? el.value.replace(/\D/g, '') : el.value;
+    markDirty();
+  }
+});
+function markDirty() {
+  if (st.dirty) return;
+  st.dirty = true;
+  const btn = app.querySelector('[data-act=saveSettings]');
+  if (btn) { btn.disabled = false; btn.textContent = 'Save changes'; }
+}
+
+app.addEventListener('click', async e => {
+  const el = e.target.closest('[data-act]');
+  if (!el || el.disabled) return;
+  const act = el.dataset.act, id = el.dataset.id;
+  const bk = id ? (st.bookings.find(b => b.id === id) || st.unpaid.find(b => b.id === id)) : null;
+  try {
+    switch (act) {
+      case 'signIn': await api.signIn(); break;
+      case 'signOut': await api.signOut(); break;
+      case 'claim': await api.claim(st.user); st.phase = 'ready'; startData(); render(); break;
+      case 'tab':
+        if (st.tab === 'set' && st.dirty && el.dataset.tab !== 'set' && !(await ask('You have unsaved settings. Leave without saving?', 'Discard changes', true))) return;
+        if (st.tab === 'set' && el.dataset.tab !== 'set' && st.dirty) { st.dirty = false; st.draft = draftFrom(st.settings); }
+        st.tab = el.dataset.tab; st.marking = null; render(); window.scrollTo(0, 0); break;
+      case 'week': st.week = addDays(st.week, 7 * Number(el.dataset.n)); st.day = st.week; st.marking = null; subWeek(); render(); break;
+      case 'thisWeek': st.week = weekStart(todayStr()); st.day = todayStr(); subWeek(); render(); break;
+      case 'filter': st.filter = el.dataset.f; render(); break;
+      case 'mark': st.marking = id; render(); break;
+      case 'cancelMark': st.marking = null; render(); break;
+      case 'paid': if (!bk) return; st.marking = null; await api.updateBooking(bk, { status: 'paid', paidOn: todayStr(), paidMethod: el.dataset.m }); toast(`Marked paid · ${METHOD[el.dataset.m]}`); break;
+      case 'unpay': if (!bk) return; await api.updateBooking(bk, { status: 'unpaid', paidOn: null, paidMethod: null }); toast('Back to unpaid.'); break;
+      case 'rmPkg': {
+        const p = st.packages.find(x => x.id === el.dataset.pid);
+        if (!p || !(await ask(`Remove ${p.name}'s ${p.size}-lesson package? This takes ${plural(Number(p.size) || 0, 'lesson')} off their balance.`, 'Remove package', true))) return;
+        await api.removePackage(p); toast('Package removed.'); break;
+      }
+      case 'reminders': await remindersSheet(); break;
+      case 'day': st.day = el.dataset.d; render(); break;
+      case 'add': addLessonSheet(el.dataset.t); break;
+      case 'block': await api.blockSlot(st.day, el.dataset.t); break;
+      case 'unblock': await api.unblockSlot(st.day, el.dataset.t); break;
+      case 'blockDay': await api.saveSettings({ blockedDays: [...new Set([...st.settings.blockedDays, st.day])] }); toast('Day blocked off.'); break;
+      case 'unblockDay': await api.saveSettings({ blockedDays: st.settings.blockedDays.filter(d => d !== st.day) }); break;
+      case 'cancelBk': {
+        if (!bk) return;
+        const others = st.bookings.filter(b => b.id !== bk.id && b.date === bk.date && b.time === bk.time);
+        if (!(await ask(`Cancel ${nameOf(bk, custById())}'s lesson on ${fmtDate(bk.date)} at ${fmtTime(bk.time)}? The time opens back up.${bk.paidMethod === 'package' ? ' Their package lesson goes back to them.' : ''}`, 'Cancel lesson', true))) return;
+        await api.cancelBooking(bk, others); toast('Lesson cancelled.'); break;
+      }
+      case 'newCust': customerSheet(null); break;
+      case 'editCust': customerSheet(st.customers.find(c => c.id === id)); break;
+      case 'copyLink': { const c = st.customers.find(x => x.id === id); toast((await copyText(linkUrl(c.token))) ? `Copied ${firstName(c.name)}'s link.` : 'Couldn’t copy.'); break; }
+      case 'copySite': toast((await copyText(location.origin + '/')) ? 'Site link copied.' : 'Couldn’t copy.'); break;
+      case 'hour': {
+        const list = st.draft.availability[el.dataset.day];
+        const h = el.dataset.h, i = list.indexOf(h);
+        if (i >= 0) list.splice(i, 1); else { list.push(h); list.sort(); }
+        markDirty(); el.setAttribute('aria-pressed', String(i < 0)); break;
+      }
+      case 'addType': st.draft.lessonTypes.push({ id: 'type-' + Date.now().toString(36), name: '', minutes: 60 }); markDirty(); render(); break;
+      case 'rmType': st.draft.lessonTypes.splice(Number(el.dataset.i), 1); markDirty(); render(); break;
+      case 'saveSettings': await saveSettings(); break;
+    }
+  } catch (err) {
+    console.error(err);
+    toast(act === 'signIn' ? 'Sign-in didn’t finish. Try again.' : 'That didn’t save. Check your connection and try again.');
+  }
+});
+
+async function saveSettings() {
+  const d = st.draft;
+  const types = d.lessonTypes.map(l => ({ id: l.id, name: String(l.name).trim(), minutes: Number(l.minutes) || 60 })).filter(l => l.name);
+  if (!types.length) { toast('Keep at least one lesson type.'); return; }
+  await api.saveSettings({
+    venmoHandle: venmoHandle(d.venmoHandle), checkName: d.checkName.trim(), location: d.location.trim(), hoursText: d.hoursText.trim(),
+    coachPhone: d.coachPhone.trim(), bio: d.bio.trim(), availability: d.availability, lessonTypes: types
+  });
+  st.dirty = false; st.draft = draftFrom({ ...st.settings, venmoHandle: venmoHandle(d.venmoHandle), checkName: d.checkName, location: d.location, hoursText: d.hoursText, coachPhone: d.coachPhone, bio: d.bio, availability: d.availability, lessonTypes: types });
+  render(); toast('Settings saved.');
+}

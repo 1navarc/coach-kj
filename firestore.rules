@@ -1,0 +1,178 @@
+rules_version = '2';
+// Coach KJ Tennis Pro security rules.
+// - The first Google account to claim admin/owner is the coach; only it can read customers, bookings and packages.
+// - Customers have no login. Their private link token lets them book at the rate KJ set, see their own lessons
+//   (links/{token}/lessons), move or cancel them more than 24 hours ahead, and use prepaid package lessons.
+// - Each time slot can only be taken once. All times are Hawaii time (UTC-10, no daylight saving).
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function ownerDoc() { return /databases/$(database)/documents/admin/owner; }
+    function isCoach() {
+      return signedIn() && exists(ownerDoc()) && get(ownerDoc()).data.uid == request.auth.uid;
+    }
+    function bookingPath(id) { return /databases/$(database)/documents/bookings/$(id); }
+    function slotPath(id) { return /databases/$(database)/documents/slots/$(id); }
+    function linkPath(token) { return /databases/$(database)/documents/links/$(token); }
+    function mirrorPath(token, id) { return /databases/$(database)/documents/links/$(token)/lessons/$(id); }
+
+    function slotIdFor(date, time) { return date + '_' + time.replace(':', ''); }
+    function okDate(d) { return d is string && d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'); }
+    function okTime(t) { return t is string && t.matches('^[0-9]{2}:[0-9]{2}$'); }
+    // Lesson start as a real timestamp: local Hawaii time + 10 hours = UTC.
+    function startOf(date, time) {
+      let d = date.split('-');
+      let t = time.split(':');
+      return timestamp.date(int(d[0]), int(d[1]), int(d[2]))
+        + duration.value(int(t[0]) + 10, 'h') + duration.value(int(t[1]), 'm');
+    }
+    function moreThanADayAway(start) { return request.time < start - duration.value(24, 'h'); }
+
+    match /admin/owner {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['uid', 'email', 'claimedAt'])
+        && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Public business info (Venmo handle, location, hours, availability, lesson types).
+    match /settings/{id} {
+      allow read: if true;
+      allow write: if isCoach();
+    }
+
+    match /customers/{id} {
+      allow read, write: if isCoach();
+    }
+
+    match /packages/{id} {
+      allow read, write: if isCoach();
+    }
+
+    // links/{token}: readable only by someone who already knows the exact token.
+    match /links/{token} {
+      allow get: if true;
+      allow list, create, delete: if isCoach();
+      allow update: if isCoach() || creditChange(token);
+
+      // The customer's own copy of their lessons, kept in step with bookings/{id}.
+      match /lessons/{bid} {
+        allow read: if true;
+        allow create, update: if isCoach() || mirrorMatches(token, bid, request.resource.data);
+        allow delete: if isCoach() || !existsAfter(bookingPath(bid));
+      }
+    }
+
+    // A customer uses one package lesson (new package booking) or gets one back (cancelled package booking).
+    function creditChange(token) {
+      let before = resource.data;
+      let after = request.resource.data;
+      let bid = after.get('lastCreditBooking', '');
+      let was = before.get('credits', 0);
+      return after.diff(before).affectedKeys().hasOnly(['credits', 'lastCreditBooking'])
+        && bid is string && bid != ''
+        && (
+          (after.credits == was - 1 && was > 0
+            && !exists(bookingPath(bid))
+            && existsAfter(bookingPath(bid))
+            && getAfter(bookingPath(bid)).data.token == token
+            && getAfter(bookingPath(bid)).data.get('paidMethod', null) == 'package')
+          ||
+          (after.credits == was + 1
+            && exists(bookingPath(bid))
+            && get(bookingPath(bid)).data.token == token
+            && get(bookingPath(bid)).data.get('paidMethod', null) == 'package'
+            && !existsAfter(bookingPath(bid)))
+        );
+    }
+
+    function mirrorMatches(token, bid, m) {
+      let b = getAfter(bookingPath(bid)).data;
+      return b.token == token
+        && m.keys().hasOnly(['date', 'time', 'lessonName', 'minutes', 'rate', 'method', 'status', 'paidOn', 'paidMethod'])
+        && m.date == b.date && m.time == b.time && m.rate == b.rate && m.method == b.method
+        && m.status == b.status && m.lessonName == b.lessonName && m.minutes == b.minutes
+        && m.get('paidOn', null) == b.get('paidOn', null)
+        && m.get('paidMethod', null) == b.get('paidMethod', null);
+    }
+
+    // slots/{YYYY-MM-DD_HHMM}: which times are taken. No names in here.
+    match /slots/{slotId} {
+      allow read: if true;
+      // Creating only works if the slot is free (an existing slot would be an update).
+      allow create: if isCoach() || (
+        request.resource.data.keys().hasOnly(['date', 'time', 'bookingId'])
+        && okDate(request.resource.data.date)
+        && okTime(request.resource.data.time)
+        && slotId == slotIdFor(request.resource.data.date, request.resource.data.time)
+        && getAfter(bookingPath(request.resource.data.bookingId)).data.slotId == slotId
+      );
+      allow update: if isCoach();
+      // A customer can free a slot only once its booking has moved away or been cancelled.
+      allow delete: if isCoach() || (
+        resource.data.get('bookingId', null) is string
+        && (!existsAfter(bookingPath(resource.data.bookingId))
+            || getAfter(bookingPath(resource.data.bookingId)).data.slotId != slotId)
+      );
+    }
+
+    match /bookings/{id} {
+      allow read: if isCoach();
+      allow create: if isCoach() || validCustomerBooking(id);
+      allow update: if isCoach() || validCustomerMove(id);
+      allow delete: if isCoach() || validCustomerCancel(id);
+    }
+
+    function validCustomerBooking(id) {
+      let b = request.resource.data;
+      let link = get(linkPath(b.token)).data;
+      return b.keys().hasOnly(['token', 'customerId', 'name', 'lessonTypeId', 'lessonName', 'minutes', 'date', 'time',
+                               'rate', 'method', 'status', 'slotId', 'startAt', 'createdAt', 'createdBy', 'paidOn', 'paidMethod'])
+        && b.token is string && okDate(b.date) && okTime(b.time)
+        && link.rate == b.rate
+        && link.customerId == b.customerId
+        && b.createdBy == 'customer'
+        && b.createdAt == request.time
+        && b.slotId == slotIdFor(b.date, b.time)
+        && b.startAt == startOf(b.date, b.time)
+        && b.startAt > request.time
+        && getAfter(slotPath(b.slotId)).data.bookingId == id
+        && (b.method == 'package'
+          ? (b.status == 'paid' && b.paidMethod == 'package' && b.paidOn is string
+             && link.get('credits', 0) > 0
+             && getAfter(linkPath(b.token)).data.credits == link.get('credits', 0) - 1
+             && getAfter(linkPath(b.token)).data.lastCreditBooking == id)
+          : (b.method in ['venmo', 'cash', 'check'] && b.status == 'unpaid'
+             && b.get('paidOn', null) == null && b.get('paidMethod', null) == null));
+    }
+
+    // Move: only the date/time can change, the old time must be more than 24 hours away,
+    // and the new slot must be free (created in the same write).
+    function validCustomerMove(id) {
+      let b = resource.data;
+      let n = request.resource.data;
+      return n.diff(b).affectedKeys().hasOnly(['date', 'time', 'slotId', 'startAt', 'movedAt'])
+        && okDate(n.date) && okTime(n.time)
+        && moreThanADayAway(b.startAt)
+        && n.slotId == slotIdFor(n.date, n.time)
+        && n.startAt == startOf(n.date, n.time)
+        && n.startAt > request.time
+        && n.movedAt == request.time
+        && getAfter(slotPath(n.slotId)).data.bookingId == id
+        && getAfter(mirrorPath(b.token, id)).data.date == n.date
+        && getAfter(mirrorPath(b.token, id)).data.time == n.time;
+    }
+
+    // Cancel: more than 24 hours away, and either not paid yet or paid with a package (which is refunded).
+    function validCustomerCancel(id) {
+      let b = resource.data;
+      return moreThanADayAway(b.startAt)
+        && !existsAfter(mirrorPath(b.token, id))
+        && (b.get('paidMethod', null) == 'package'
+          ? (getAfter(linkPath(b.token)).data.credits == get(linkPath(b.token)).data.get('credits', 0) + 1)
+          : b.status == 'unpaid');
+    }
+  }
+}

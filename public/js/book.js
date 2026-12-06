@@ -1,0 +1,387 @@
+// Customer booking flow for a personal link: /c/<token>
+import { getApi, isDemo } from './data.js';
+import {
+  esc, heroHTML, barHTML, coachCardHTML, ICON, lessonById, todayStr, nowHM, addDays, dowOf, monthStart, addMonths, daysInMonth,
+  fmtDate, fmtTime, endTime, slotKey, money, smsHref, venmoHref, venmoHandle, icsText, downloadFile, hoursUntil
+} from './common.js';
+
+const app = document.getElementById('app');
+const token = decodeURIComponent((location.pathname.match(/\/c\/([^/?#]+)/) || [])[1] || new URLSearchParams(location.search).get('t') || '');
+const st = {
+  step: 'loading', settings: null, link: null, lesson: null, lessons: [], month: null, date: null, time: null, method: 'venmo',
+  taken: new Set(), busy: false, error: '', flash: '', moving: null, cancelling: null, lastMethod: null
+};
+let api;
+
+init();
+
+async function init() {
+  try {
+    api = await getApi();
+    const [settings, link] = await Promise.all([api.getSettings(), token ? api.getLink(token) : null]);
+    st.settings = settings;
+    if (!link) { st.step = 'badlink'; return render(); }
+    st.link = link;
+    st.lesson = lessonById(settings, link.lessonTypeId);
+    await refreshMine();
+    st.step = 'home';
+  } catch (e) {
+    console.error(e);
+    st.step = 'error';
+  }
+  render();
+}
+
+async function refreshMine() {
+  try {
+    const [link, lessons] = await Promise.all([api.getLink(token), api.getMyLessons(token)]);
+    if (link) st.link = link;
+    st.lessons = lessons;
+  } catch (e) { console.error(e); }
+}
+const credits = () => Math.max(0, Number(st.link && st.link.credits) || 0);
+const upcoming = () => st.lessons.filter(l => l.date >= todayStr() && hoursUntil(l.date, l.time) > -1).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
+// ---------- availability ----------
+function times(ds) {
+  const today = todayStr();
+  if (ds < today || ds > addDays(today, 60)) return null;
+  if (st.settings.blockedDays.includes(ds)) return [];
+  const now = nowHM();
+  return (st.settings.availability[String(dowOf(ds))] || []).slice().sort()
+    .map(t => ({ t, taken: st.taken.has(slotKey(ds, t)) || (ds === today && t <= now) }));
+}
+function hasOpening(ds) { const l = times(ds); return !!(l && l.some(x => !x.taken)); }
+
+async function loadMonth(m) {
+  st.month = m;
+  const to = addDays(m, daysInMonth(m) - 1);
+  const slots = await api.getSlots(m, to);
+  slots.forEach(s => st.taken.add(slotKey(s.date, s.time)));
+}
+
+async function startPicking() {
+  st.step = 'pick'; st.error = ''; st.busy = true; st.date = null; st.time = null; render(); window.scrollTo(0, 0);
+  try {
+    st.taken = new Set();
+    const today = todayStr();
+    await loadMonth(monthStart(today));
+    for (let i = 0; i <= 60; i++) { const d = addDays(today, i); if (d.slice(0, 7) !== st.month.slice(0, 7)) break; if (hasOpening(d)) { st.date = d; break; } }
+    if (!st.date) { await loadMonth(addMonths(today, 1)); for (let i = 0; i <= 31; i++) { const d = addDays(st.month, i); if (hasOpening(d)) { st.date = d; break; } } }
+  } catch (e) { console.error(e); st.error = 'Could not load open times. Check your connection and try again.'; }
+  st.busy = false; render();
+}
+
+// ---------- pieces ----------
+function textKJ(label = 'Questions? Text KJ', cls = 'btn btn-light', body = 'Hi KJ, ') {
+  const p = st.settings && st.settings.coachPhone;
+  return p ? `<a class="${cls}" href="${esc(smsHref(p, body))}">${ICON.msg}${esc(label)}</a>` : '';
+}
+function lessonTag(l) {
+  if (l.status === 'paid') return `<span class="tag tag-paid">${ICON.check}${l.paidMethod === 'package' ? 'Prepaid · package' : 'Paid'}</span>`;
+  const t = l.method === 'cash' ? 'Cash at lesson' : l.method === 'check' ? 'Check at lesson' : 'Venmo due';
+  return `<span class="tag tag-owed">${ICON.clock}${t}</span>`;
+}
+function lessonRow(l) {
+  const far = hoursUntil(l.date, l.time) > 24;
+  const canCancel = l.status !== 'paid' || l.paidMethod === 'package';
+  let actions;
+  if (!far) actions = `<p class="small muted">Starts within 24 hours. Text KJ to make changes.</p>`;
+  else actions = `<div class="grid2"><button class="btn btn-line btn-sm" data-act="move" data-id="${esc(l.id)}">Move</button>
+    ${canCancel ? `<button class="btn btn-line btn-sm" data-act="cancel" data-id="${esc(l.id)}">Cancel</button>`
+      : (textKJ('Text KJ to cancel', 'btn btn-line btn-sm', `Hi KJ, I need to cancel my ${fmtDate(l.date, 'md')} lesson.`) || '<span class="small muted" style="align-self:center">Paid · text KJ to cancel</span>')}</div>`;
+  const pay = l.status !== 'paid' && l.method === 'venmo' && st.settings.venmoHandle
+    ? `<a class="btn btn-blue btn-sm" href="${esc(venmoHref(st.settings.venmoHandle, l.rate, `Coach KJ – ${l.lessonName} ${fmtDate(l.date, 'md')} ${fmtTime(l.time)}`))}">Pay ${esc(money(l.rate))} in Venmo</a>` : '';
+  return `<div class="lesson"><div class="item-top"><div class="stack-sm"><b>${esc(fmtDate(l.date))} · ${esc(fmtTime(l.time))}</b>
+    <span class="small muted">${esc(l.lessonName)} · ${esc(l.minutes)} min</span></div>${lessonTag(l)}</div>${pay}${actions}
+    <button class="link-btn calbtn" data-act="icsLesson" data-id="${esc(l.id)}">${ICON.cal}Add to my calendar (with reminders)</button></div>`;
+}
+
+// ---------- screens ----------
+function homeScreen() {
+  const s = st.settings, list = upcoming(), c = credits();
+  return `${heroHTML('Tennis lessons · All levels')}
+<main class="main">
+  ${st.flash ? `<p class="notice" role="status">${ICON.check}${esc(st.flash)}</p>` : ''}
+  <section class="card">
+    <h2 class="h2">Hi ${esc(st.link.firstName)}, book your next lesson</h2>
+    <p class="muted">This link is just for you, with your rate built in. Pick a time, pay, and you're on the court.</p>
+    <div class="row" style="flex-wrap:wrap;gap:8px"><span class="tag tag-info">${esc(st.lesson.name)} · ${esc(st.lesson.minutes)} min</span>
+      ${c ? `<span class="tag tag-gold">${esc(plural(c, 'package lesson'))} left</span>` : ''}</div>
+    <button class="btn btn-ball" data-act="start">Book a lesson ${ICON.arrow}</button>
+  </section>
+  ${list.length ? `<section class="card"><h2 class="h3">Your lessons</h2>${list.map(lessonRow).join('<div class="divider"></div>')}
+    <p class="small muted">Move or cancel up to 24 hours before your lesson.</p></section>` : ''}
+  ${coachCardHTML(s)}
+  ${s.location || s.hoursText || s.coachPhone ? `<section class="card dark">
+    ${s.location || s.hoursText ? `<div class="row" style="align-items:flex-start"><span style="color:var(--ball)">${ICON.pin}</span>
+      <div class="stack-sm">${s.location ? `<p style="font-weight:600">${esc(s.location)}</p>` : ''}${s.hoursText ? `<p class="muted small">${esc(s.hoursText)}</p>` : ''}</div></div>` : ''}
+    ${textKJ()}
+  </section>` : ''}
+  <p class="center small muted">Pay by Venmo, cash or check</p>
+</main>`;
+}
+
+function pickScreen() {
+  const m = st.month || monthStart(todayStr());
+  const first = dowOf(m), n = daysInMonth(m);
+  const canPrev = m > monthStart(todayStr());
+  const canNext = m < monthStart(addDays(todayStr(), 60));
+  let cells = '';
+  for (let i = 0; i < first; i++) cells += '<div class="day" aria-hidden="true"></div>';
+  for (let d = 1; d <= n; d++) {
+    const ds = addDays(m, d - 1);
+    const list = times(ds);
+    const open = !!(list && list.some(x => !x.taken));
+    const full = !!(list && list.length && !open);
+    if (ds === st.date) cells += `<div class="day"><button aria-pressed="true" aria-label="${esc(fmtDate(ds, 'long'))}, selected">${d}<span class="dot"></span></button></div>`;
+    else if (open) cells += `<div class="day"><button aria-pressed="false" data-act="day" data-d="${ds}" aria-label="${esc(fmtDate(ds, 'long'))}, has openings">${d}<span class="dot"></span></button></div>`;
+    else cells += `<div class="day"><span class="off${full ? ' full' : ''}" ${full ? `aria-label="${esc(fmtDate(ds, 'long'))}, fully booked"` : ''}>${d}</span></div>`;
+  }
+  const list = st.date ? (times(st.date) || []) : [];
+  const slots = list.map(x => x.taken
+    ? `<button class="slot" disabled aria-label="${esc(fmtTime(x.t))}, taken">${esc(fmtTime(x.t))}</button>`
+    : `<button class="slot" aria-pressed="${x.t === st.time}" data-act="time" data-t="${x.t}">${esc(fmtTime(x.t))}</button>`).join('');
+  const ready = st.date && st.time;
+  const mv = st.moving;
+  return `${barHTML({ back: { act: 'home', label: 'Back' } })}
+<main class="main">
+  <div class="stack-sm"><p class="label">${mv ? 'Move your lesson' : 'Step 1 of 2'}</p><h1 class="title">${mv ? 'Pick a new day and time' : 'Pick a day and time'}</h1>
+    ${mv ? `<p class="muted">Now: ${esc(fmtDate(mv.date))} · ${esc(fmtTime(mv.time))}</p>` : ''}</div>
+  ${st.error ? `<p class="error" role="alert">${esc(st.error)}</p>` : ''}
+  <section class="card" style="gap:8px">
+    <div class="row between"><h2 class="h3">${esc(fmtDate(m, 'month'))}</h2>
+      <div class="row" style="gap:4px">
+        <button class="navbtn" data-act="month" data-n="-1" aria-label="Previous month" ${canPrev ? '' : 'disabled style="opacity:.35"'}>${ICON.back}</button>
+        <button class="navbtn" data-act="month" data-n="1" aria-label="Next month" ${canNext ? '' : 'disabled style="opacity:.35"'}>${ICON.next}</button>
+      </div></div>
+    <div class="cal">${['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(x => `<span class="dow" aria-hidden="true">${x}</span>`).join('')}${st.busy ? '' : cells}</div>
+    ${st.busy ? '<p class="loading" style="padding:30px">Loading open times…</p>' : ''}
+    <div class="legend"><span><span class="dot" style="width:6px;height:6px;border-radius:3px;background:var(--ball)"></span>Openings</span><span><span style="text-decoration:line-through">13</span>Fully booked</span></div>
+  </section>
+  ${st.date && !st.busy ? `<section class="stack">
+    <h2 class="label">Times on ${esc(fmtDate(st.date))}</h2>
+    ${slots ? `<div class="slots">${slots}</div>` : '<p class="empty">No times this day.</p>'}
+  </section>` : ''}
+  ${!st.busy && !st.date ? `<p class="empty">No open times right now. ${textKJ('Text KJ', 'link-btn')}</p>` : ''}
+  <section class="card">
+    <div class="stack-sm"><p class="label">${mv ? 'New time' : 'Your lesson'}</p><p class="h3">${esc(mv ? mv.lessonName : st.lesson.name)} · ${esc(mv ? mv.minutes : st.lesson.minutes)} min</p>
+      <p class="muted">${ready ? `${esc(fmtDate(st.date))} · ${esc(fmtTime(st.time))}` : 'Pick a day and time'}</p></div>
+    <button class="btn btn-ball" data-act="${mv ? 'toMove' : 'toPay'}" ${ready ? '' : 'disabled'}>${mv ? 'Review the move' : 'Continue to payment'} ${ICON.arrow}</button>
+  </section>
+</main>`;
+}
+
+function payScreen() {
+  const s = st.settings, rate = money(st.link.rate), c = credits();
+  const opt = (id, title, sub, badge, cls = '') => `<button class="option" aria-pressed="${st.method === id}" data-act="method" data-m="${id}">
+    <span class="radio"></span><span class="grow"><span class="t">${title}</span><span class="s">${sub}</span></span><span class="badge ${cls}">${badge}</span></button>`;
+  const handle = venmoHandle(s.venmoHandle);
+  const cta = st.method === 'package' ? 'Book with a package lesson' : st.method === 'venmo' ? `Book & pay ${rate} with Venmo` : 'Book now, pay at lesson';
+  const note = st.method === 'package' ? `Nothing to pay today. You'll have ${plural(c - 1, 'package lesson')} left.`
+    : st.method === 'venmo' ? 'Next you’ll open Venmo with the amount and lesson date filled in.'
+    : 'Your spot is held. KJ marks it paid when you hand it over.';
+  return `${barHTML({ back: { act: 'pick', label: 'Back to times' } })}
+<main class="main">
+  <div class="stack-sm"><p class="label">Step 2 of 2</p><h1 class="title">Pay and you're booked</h1></div>
+  ${st.error ? `<p class="error" role="alert">${esc(st.error)}</p>` : ''}
+  <section class="card" style="gap:10px">
+    <div class="kv"><span>Lesson</span><span>${esc(st.lesson.name)} · ${esc(st.lesson.minutes)} min</span></div>
+    <div class="kv"><span>When</span><span>${esc(fmtDate(st.date))} · ${esc(fmtTime(st.time))}–${esc(fmtTime(endTime(st.time, st.lesson.minutes)))}</span></div>
+    ${s.location ? `<div class="kv"><span>Where</span><span>${esc(s.location)}</span></div>` : ''}
+    <div class="divider"></div>
+    <div class="kv" style="align-items:baseline"><span style="color:var(--ink);font-weight:700;font-size:17px">Your rate</span><span style="font-size:20px;font-weight:700">${rate}</span></div>
+  </section>
+  <section class="stack">
+    <h2 class="label">How do you want to pay?</h2>
+    ${c ? opt('package', 'Package lesson', `${plural(c, 'lesson')} left · already paid`, 'Prepaid', 'ball') : ''}
+    ${handle ? opt('venmo', 'Venmo', `Send to @${esc(handle)}`, c ? 'Pay now' : 'Fastest', c ? '' : 'ball') : ''}
+    ${opt('cash', 'Cash', 'Pay at your lesson', 'At lesson')}
+    ${opt('check', 'Check', `Payable to ${esc(s.checkName || 'Coach KJ')}`, 'At lesson')}
+  </section>
+  <section class="stack-sm" style="gap:8px">
+    <button class="btn ${st.method === 'venmo' ? 'btn-blue' : 'btn-ball'}" data-act="confirm" ${st.busy ? 'disabled' : ''}>${st.busy ? 'Booking…' : esc(cta)}</button>
+    <p class="small muted center">${esc(note)}</p>
+  </section>
+  ${!c ? `<p class="center small muted">Coming often? ${textKJ('Ask KJ about a lesson package', 'link-btn', 'Hi KJ, I’m interested in a lesson package.') || 'Ask KJ about a lesson package.'}</p>` : ''}
+  <p class="center small muted">Need to cancel? You can move or cancel from this link up to 24 hours before.</p>
+</main>`;
+}
+
+function moveConfirmScreen() {
+  const mv = st.moving;
+  return `${barHTML({ back: { act: 'pick', label: 'Back to times' } })}
+<main class="main">
+  <div class="stack-sm"><p class="label">Move your lesson</p><h1 class="title">Move it to this time?</h1></div>
+  ${st.error ? `<p class="error" role="alert">${esc(st.error)}</p>` : ''}
+  <section class="card" style="gap:10px">
+    <div class="kv"><span>From</span><span style="text-decoration:line-through;color:var(--muted)">${esc(fmtDate(mv.date))} · ${esc(fmtTime(mv.time))}</span></div>
+    <div class="kv"><span>To</span><span>${esc(fmtDate(st.date))} · ${esc(fmtTime(st.time))}</span></div>
+    <div class="kv"><span>Payment</span><span>${mv.status === 'paid' ? 'Stays paid' : 'Same as before'}</span></div>
+  </section>
+  <button class="btn btn-ball" data-act="doMove" ${st.busy ? 'disabled' : ''}>${st.busy ? 'Moving…' : 'Move my lesson'}</button>
+  <button class="link-btn" data-act="home">Keep the original time</button>
+</main>`;
+}
+
+function cancelConfirmScreen() {
+  const l = st.cancelling;
+  return `${barHTML({ back: { act: 'home', label: 'Back' } })}
+<main class="main">
+  <div class="stack-sm"><p class="label">Cancel a lesson</p><h1 class="title">Cancel this lesson?</h1></div>
+  ${st.error ? `<p class="error" role="alert">${esc(st.error)}</p>` : ''}
+  <section class="card" style="gap:10px">
+    <div class="kv"><span>When</span><span>${esc(fmtDate(l.date))} · ${esc(fmtTime(l.time))}</span></div>
+    <div class="kv"><span>Lesson</span><span>${esc(l.lessonName)}</span></div>
+    ${l.paidMethod === 'package' ? '<p class="small muted">Your package lesson goes back to you.</p>' : ''}
+  </section>
+  <button class="btn btn-red" data-act="doCancel" ${st.busy ? 'disabled' : ''}>${st.busy ? 'Cancelling…' : 'Yes, cancel it'}</button>
+  <button class="link-btn" data-act="home">Keep my lesson</button>
+</main>`;
+}
+
+function doneScreen() {
+  const s = st.settings, rate = money(st.link.rate), m = st.lastMethod;
+  const when = `${fmtDate(st.date)} · ${fmtTime(st.time)}`;
+  let payPart = '';
+  if (m === 'package') {
+    payPart = `<p>Paid with your package. <b>${esc(plural(credits(), 'package lesson'))} left.</b></p>`;
+  } else if (m === 'venmo') {
+    const href = venmoHref(s.venmoHandle, st.link.rate, `Coach KJ – ${st.lesson.name} ${fmtDate(st.date, 'md')} ${fmtTime(st.time)}`);
+    payPart = `<a class="btn btn-ball" href="${esc(href)}">Open Venmo · pay ${rate}</a><p class="small muted">Sends to @${esc(venmoHandle(s.venmoHandle))}. KJ confirms it and marks you paid.</p>`;
+  } else if (m === 'cash') {
+    payPart = `<p>Bring <b>${rate}</b> in cash to your lesson.</p>`;
+  } else {
+    payPart = `<p>Bring a check for <b>${rate}</b>, payable to ${esc(s.checkName || 'Coach KJ')}.</p>`;
+  }
+  return `${barHTML({})}
+<main class="main">
+  <section class="card dark center" style="align-items:center;gap:12px;padding:26px 20px">
+    <svg class="check" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="30" fill="#C9A35B"/><path d="M19 33l9 9 17-19" stroke="#0F2A22" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <h1 class="brand" style="font-size:42px;line-height:1">You’re booked</h1>
+    <p style="font-weight:600">${esc(when)} with Coach KJ</p>
+    <p class="muted small">${esc(st.lesson.name)} · ${esc(st.lesson.minutes)} min${s.location ? ' · ' + esc(s.location) : ''}</p>
+  </section>
+  <section class="card">${payPart}</section>
+  <button class="btn btn-line" data-act="ics">${ICON.cal}Add to my calendar</button>
+  <p class="center small muted" style="margin-top:-8px">Your phone will remind you the day before and 1 hour before.</p>
+  <button class="btn btn-line" data-act="home">See my lessons</button>
+  <p class="center small muted">Need to change it? Move or cancel from this link up to 24 hours before.</p>
+</main>`;
+}
+
+function render() {
+  let html;
+  switch (st.step) {
+    case 'home': html = homeScreen(); break;
+    case 'pick': html = pickScreen(); break;
+    case 'pay': html = payScreen(); break;
+    case 'moveConfirm': html = moveConfirmScreen(); break;
+    case 'cancelConfirm': html = cancelConfirmScreen(); break;
+    case 'done': html = doneScreen(); break;
+    case 'badlink': html = `${heroHTML('Tennis lessons')}<main class="main"><section class="card"><h1 class="h2">This booking link isn't working</h1>
+      <p class="muted">Ask Coach KJ to text you a fresh link.</p>${textKJ('Text KJ', 'btn btn-ball')}</section></main>`; break;
+    case 'error': html = `${barHTML({})}<main class="main"><section class="card"><h1 class="h2">Couldn't load the page</h1>
+      <p class="muted">Check your connection and try again.</p><button class="btn btn-ball" onclick="location.reload()">Try again</button></section></main>`; break;
+    default: html = '<p class="loading">Loading…</p>';
+  }
+  app.innerHTML = (isDemo ? '<p class="demo">Demo mode — bookings are only saved in this browser</p>' : '') + html;
+}
+
+function go(step) { st.step = step; st.error = ''; if (step !== 'home') st.flash = ''; render(); window.scrollTo(0, 0); }
+
+app.addEventListener('click', async e => {
+  const el = e.target.closest('[data-act]');
+  if (!el || el.disabled) return;
+  const act = el.dataset.act;
+  if (el.tagName === 'A' && el.getAttribute('href') === '#') e.preventDefault();
+  const lesson = el.dataset.id ? st.lessons.find(l => l.id === el.dataset.id) : null;
+  if (act === 'start') { st.moving = null; st.flash = ''; startPicking(); }
+  else if (act === 'home') { e.preventDefault(); st.moving = null; st.cancelling = null; go('home'); }
+  else if (act === 'pick') { e.preventDefault(); go('pick'); }
+  else if (act === 'day') { st.date = el.dataset.d; st.time = null; render(); }
+  else if (act === 'time') { st.time = el.dataset.t; render(); }
+  else if (act === 'month') {
+    st.busy = true; render();
+    try { await loadMonth(addMonths(st.month, Number(el.dataset.n))); } catch (err) { st.error = 'Could not load that month.'; }
+    st.busy = false; render();
+  }
+  else if (act === 'toPay') {
+    if (!st.date || !st.time) return;
+    if (credits() > 0) st.method = 'package';
+    else if (st.method === 'package') st.method = 'venmo';
+    go('pay');
+  }
+  else if (act === 'toMove') { if (st.date && st.time) go('moveConfirm'); }
+  else if (act === 'method') { st.method = el.dataset.m; render(); }
+  else if (act === 'confirm') confirmBooking();
+  else if (act === 'move' && lesson) { st.moving = lesson; st.flash = ''; startPicking(); }
+  else if (act === 'cancel' && lesson) { st.cancelling = lesson; go('cancelConfirm'); }
+  else if (act === 'doMove') doMove();
+  else if (act === 'doCancel') doCancel();
+  else if (act === 'ics') saveIcs(st.lesson.name, st.date, st.time, st.lesson.minutes);
+  else if (act === 'icsLesson' && lesson) saveIcs(lesson.lessonName, lesson.date, lesson.time, lesson.minutes);
+});
+
+function saveIcs(name, date, time, minutes) {
+  downloadFile('coach-kj-lesson.ics', icsText({ title: `Tennis with Coach KJ (${name})`, date, time, minutes,
+    location: st.settings.location, description: `Your lessons: ${location.href.split('#')[0]}` }), 'text/calendar');
+}
+
+async function retakeTime(message) {
+  st.time = null;
+  await startPicking();
+  st.error = message;
+  render();
+}
+
+async function confirmBooking() {
+  if (st.busy) return;
+  st.busy = true; st.error = ''; render();
+  try {
+    await api.bookAsCustomer(token, st.link, { date: st.date, time: st.time, lessonTypeId: st.lesson.id, lessonName: st.lesson.name, minutes: Number(st.lesson.minutes) || 60, method: st.method });
+    st.lastMethod = st.method;
+    await refreshMine();
+    st.busy = false; go('done');
+  } catch (e) {
+    console.error(e);
+    st.busy = false;
+    if (e && (e.code === 'permission-denied' || e.code === 'already-exists')) await retakeTime('Sorry, that time was just taken. Please pick another.');
+    else { st.error = 'Something went wrong booking your lesson. Please try again, or text KJ.'; render(); }
+  }
+}
+
+async function doMove() {
+  if (st.busy || !st.moving) return;
+  st.busy = true; st.error = ''; render();
+  try {
+    await api.moveLesson(token, st.moving, st.date, st.time);
+    const msg = `Moved to ${fmtDate(st.date)} · ${fmtTime(st.time)}.`;
+    st.moving = null; await refreshMine();
+    st.busy = false; st.flash = msg; go('home');
+  } catch (e) {
+    console.error(e);
+    st.busy = false;
+    if (e && e.code === 'permission-denied') {
+      if (hoursUntil(st.moving.date, st.moving.time) <= 24) { st.error = 'This lesson is less than 24 hours away now. Please text KJ to move it.'; render(); }
+      else { st.step = 'pick'; await retakeTime('Sorry, that time was just taken. Please pick another.'); }
+    } else { st.error = 'Couldn’t move your lesson. Please try again, or text KJ.'; render(); }
+  }
+}
+
+async function doCancel() {
+  if (st.busy || !st.cancelling) return;
+  st.busy = true; st.error = ''; render();
+  try {
+    const l = st.cancelling;
+    await api.cancelLesson(token, l);
+    st.cancelling = null; await refreshMine();
+    st.busy = false; st.flash = `Your ${fmtDate(l.date)} lesson is cancelled.`; go('home');
+  } catch (e) {
+    console.error(e);
+    st.busy = false;
+    st.error = e && e.code === 'permission-denied' ? 'This lesson can’t be cancelled online anymore. Please text KJ.' : 'Couldn’t cancel. Please try again, or text KJ.';
+    render();
+  }
+}

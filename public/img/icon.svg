@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+<rect width="200" height="200" rx="44" fill="#0F2A22"/>
+<g transform="translate(-50 4) scale(0.75)">
+<path d="M140 160 C 136 102, 164 70, 200 70 C 236 70, 264 102, 260 160 Z" fill="#FFFFFF"/>
+<path d="M228 76 C 252 92, 262 122, 260 160 L 238 160 C 242 124, 238 96, 228 76 Z" fill="#DDE4EC"/>
+<path d="M150 140 Q 200 128 250 140" stroke="#C3CDD8" stroke-width="3" fill="none"/>
+<path d="M96 170 C 106 140, 294 140, 304 170 C 300 186, 280 192, 262 186 C 238 178, 162 178, 138 186 C 120 192, 100 186, 96 170 Z" fill="#FFFFFF" stroke="#DDE4EC" stroke-width="3" stroke-linejoin="round"/>
+<path d="M110 168 C 132 152, 268 152, 290 168" stroke="#C3CDD8" stroke-width="2.5" stroke-dasharray="6 5" fill="none"/>
+<text x="200" y="126" text-anchor="middle" font-family="Anton, Impact, Arial Narrow, sans-serif" font-size="34" fill="#0F2A22">KJ</text>
+</g>
+<circle cx="152" cy="150" r="20" fill="#C9A35B"/>
+<path d="M139 136 Q 149 150 139 164 M165 136 Q 155 150 165 164" stroke="#FFFFFF" stroke-width="3" fill="none"/>
+</svg>
