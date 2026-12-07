@@ -2,7 +2,7 @@
 import { getApi, isDemo } from './data.js';
 import {
   esc, heroHTML, barHTML, ICON, parseDate, lessonById, todayStr, nowHM, addDays, dowOf, monthStart, addMonths, daysInMonth,
-  fmtDate, fmtTime, endTime, slotKey, money, smsHref, venmoHref, venmoHandle, icsText, downloadFile, hoursUntil,
+  fmtDate, fmtTime, endTime, slotKey, money, smsHref, venmoHref, venmoHandle, icsText, icsMany, downloadFile, hoursUntil,
   fmtStamp, eventText, withBalances, blockTimes, REASONS, monthRange, monthBill, billLines,
   priceFor, policyOf, policyFor, weatherText, feePctAt, freeUntil, policyText, chargeOf, demoBanner
 } from './common.js';
@@ -10,8 +10,8 @@ import {
 const app = document.getElementById('app');
 const token = decodeURIComponent((location.pathname.match(/\/c\/([^/?#]+)/) || [])[1] || new URLSearchParams(location.search).get('t') || '');
 const st = {
-  step: 'loading', settings: null, link: null, lesson: null, lessons: [], history: [], showAll: false, month: null, date: null, time: null, method: 'bill', cancelReason: '', cancelNote: '', billMonth: null, viewing: null,
-  taken: new Set(), owners: {}, busy: false, error: '', flash: '', moving: null, cancelling: null, lastMethod: null
+  step: 'loading', settings: null, link: null, lesson: null, lessons: [], history: [], showAll: false, month: null, date: null, time: null, method: 'bill', cancelReason: '', cancelNote: '', billMonth: null, viewing: null, picks: [], lastPick: null, booked: [], failed: [],
+  taken: new Set(), owners: {}, loaded: new Set(), planMonth: null, planSkip: new Set(), planLoading: false, weeklyDraft: [], progress: '', planError: false, busy: false, error: '', flash: '', moving: null, cancelling: null, lastMethod: null
 };
 let api;
 
@@ -108,8 +108,16 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 // lesson fits in those hours and doesn't overlap anything already booked or blocked.
 const lessonMinutes = () => Number(st.moving ? st.moving.minutes : st.lesson.minutes) || 60;
 function isTaken(ds, t) { const k = slotKey(ds, t); return st.taken.has(k) && !(st.moving && st.owners[k] === st.moving.id); }
+// Lessons picked so far (booking several at once), and the 15-minute blocks they hold.
+const pickedAt = (ds, t) => st.picks.some(p => p.date === ds && p.time === t);
+const chosen = () => st.picks.filter(p => !p.skip).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+function heldBlocks() {
+  const held = new Set();
+  if (!st.moving) st.picks.forEach(p => blockTimes(p.time, lessonMinutes()).forEach(b => held.add(slotKey(p.date, b))));
+  return held;
+}
 function times(ds) {
-  const today = todayStr();
+  const today = todayStr(), held = heldBlocks();
   if (ds < today || ds > addDays(today, 60)) return null;
   const hours = new Set(st.settings.blockedDays.includes(ds) ? [] : (st.settings.availability[String(dowOf(ds))] || []).map(h => h.slice(0, 2)));
   const out = [];
@@ -119,7 +127,8 @@ function times(ds) {
     const t = `${h}:${q}`;
     if (ds === today && t <= now) return;
     out.hasHours = true; // still time left that day (so a full day shows as "fully booked", a finished one doesn't)
-    if (blockTimes(t, mins).every(b => hours.has(b.slice(0, 2)) && !isTaken(ds, b))) out.push({ t, taken: false });
+    if (!st.moving && pickedAt(ds, t)) out.push({ t, picked: true });
+    else if (blockTimes(t, mins).every(b => hours.has(b.slice(0, 2)) && !isTaken(ds, b) && !held.has(slotKey(ds, b)))) out.push({ t, taken: false });
   }));
   return out;
 }
@@ -127,19 +136,18 @@ function hasOpening(ds) { const l = times(ds); return !!(l && l.length); }
 
 async function loadMonth(m) {
   st.month = m;
-  const to = addDays(m, daysInMonth(m) - 1);
-  const slots = await api.getSlots(m, to);
-  slots.forEach(s => { const k = slotKey(s.date, s.time); st.taken.add(k); if (s.bookingId) st.owners[k] = s.bookingId; });
+  await loadSlots(m);
 }
 
-async function startPicking() {
+async function startPicking(target) {
   st.step = 'pick'; st.error = ''; st.busy = true; st.date = null; st.time = null; render(); window.scrollTo(0, 0);
   try {
-    st.taken = new Set(); st.owners = {};
-    const today = todayStr();
-    await loadMonth(monthStart(today));
-    for (let i = 0; i <= 60; i++) { const d = addDays(today, i); if (d.slice(0, 7) !== st.month.slice(0, 7)) break; if (hasOpening(d)) { st.date = d; break; } }
-    if (!st.date) { await loadMonth(addMonths(today, 1)); for (let i = 0; i <= 31; i++) { const d = addDays(st.month, i); if (hasOpening(d)) { st.date = d; break; } } }
+    st.taken = new Set(); st.owners = {}; st.loaded = new Set();
+    const today = todayStr(), startM = target && target > monthStart(today) ? target : monthStart(today);
+    await loadMonth(startM);
+    const from = startM > today ? startM : today;
+    for (let d = from; d.slice(0, 7) === startM.slice(0, 7) && d <= addDays(today, 60); d = addDays(d, 1)) if (hasOpening(d)) { st.date = d; break; }
+    if (!st.date && !target) { await loadMonth(addMonths(today, 1)); for (let i = 0; i <= 31; i++) { const d = addDays(st.month, i); if (hasOpening(d)) { st.date = d; break; } } }
   } catch (e) { console.error(e); st.error = 'Could not load open times. Check your connection and try again.'; }
   st.busy = false; render();
 }
@@ -224,6 +232,146 @@ function lessonActions(l) {
     <p class="small muted">Moving online is free only up to ${freeUntil(policy())} hours before.</p>`;
 }
 
+// ---------- monthly schedule ----------
+// The customer's usual weekly lessons (links/{token}.weekly). Each month they fill in as lessons to book,
+// with the total and one Venmo payment. Any lesson can be skipped (−), and + adds more.
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const weekly = () => (Array.isArray(st.link.weekly) ? st.link.weekly : []).filter(x => x && DAYS[x.dow] && /^\d\d:\d\d$/.test(x.time || ''));
+function weeklyText(list) {
+  return list.map(x => `${DAYS[x.dow]}s · ${timeRange({ time: x.time, minutes: st.lesson.minutes })}`).join(' and ');
+}
+function dayHours(ds) {
+  return new Set(st.settings.blockedDays.includes(ds) ? [] : (st.settings.availability[String(dowOf(ds))] || []).map(h => h.slice(0, 2)));
+}
+// Open for this customer: inside KJ's teaching hours, not booked or blocked, and not overlapping another planned lesson.
+function fitsOpen(ds, t, mins, held) {
+  const hours = dayHours(ds);
+  return hours.size > 0 && blockTimes(t, mins).every(b => hours.has(b.slice(0, 2)) && !st.taken.has(slotKey(ds, b)) && !held.has(slotKey(ds, b)));
+}
+// Start times that fit on a weekday, for the schedule editor.
+function startTimes(dow) {
+  const hours = new Set((st.settings.availability[String(dow)] || []).map(h => h.slice(0, 2)));
+  const mins = Number(st.lesson.minutes) || 60, out = [];
+  [...hours].sort().forEach(h => ['00', '15', '30', '45'].forEach(q => {
+    const t = `${h}:${q}`;
+    if (blockTimes(t, mins).every(b => hours.has(b.slice(0, 2)))) out.push(t);
+  }));
+  return out;
+}
+async function loadSlots(m) {
+  const slots = await api.getSlots(m, addDays(m, daysInMonth(m) - 1));
+  slots.forEach(s => { const k = slotKey(s.date, s.time); st.taken.add(k); if (s.bookingId) st.owners[k] = s.bookingId; });
+  st.loaded.add(m);
+}
+function ensurePlanSlots(m) {
+  if (st.loaded.has(m) || st.planLoading) return;
+  st.planLoading = true;
+  loadSlots(m).catch(e => { console.error(e); st.loaded.add(m); st.planError = true; })
+    .finally(() => { st.planLoading = false; if (st.step === 'home') render(); });
+}
+// Every usual lesson left in month m, each marked: book, skip (customer took it off), booked (already theirs),
+// full (KJ isn't free then) or later (too far ahead to book yet).
+function planItems(m) {
+  const today = todayStr(), mins = Number(st.lesson.minutes) || 60, held = new Set(), out = [];
+  weekly().forEach(x => {
+    let d = addDays(m, (x.dow - dowOf(m) + 7) % 7);
+    for (; d.slice(0, 7) === m.slice(0, 7); d = addDays(d, 7)) if (hoursUntil(d, x.time) > 0) out.push({ date: d, time: x.time });
+  });
+  out.sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  return out.map(p => {
+    const mine = st.lessons.find(l => !l.cancelled && l.date === p.date && l.time === p.time);
+    if (mine) return { ...p, state: 'booked' };
+    if (p.date > addDays(today, 60)) return { ...p, state: 'later' };
+    if (!fitsOpen(p.date, p.time, mins, held)) return { ...p, state: 'full' };
+    if (st.planSkip.has(p.date + ' ' + p.time)) return { ...p, state: 'skip' };
+    blockTimes(p.time, mins).forEach(b => held.add(slotKey(p.date, b)));
+    return { ...p, state: 'book' };
+  });
+}
+const planMonths = () => { const cur = monthStart(todayStr()); return [cur, addMonths(cur, 1)]; };
+
+function planHTML() {
+  const w = weekly();
+  if (!w.length) return `<section class="card plan" aria-labelledby="plan-h">
+    <h2 class="h3" id="plan-h">Monthly schedule</h2>
+    <p class="muted">Play the same time every week? Set it once. Each month your lessons fill in with the total, ready to pay in Venmo.</p>
+    <button class="btn btn-ball" data-act="editWeekly">${ICON.cal}Set my monthly schedule</button>
+  </section>`;
+  const [cur, next] = planMonths();
+  if (!st.planMonth) st.planMonth = planItems(cur).some(i => i.state !== 'booked') ? cur : next;
+  const m = st.planMonth, mName = fmtDate(m, 'month').split(' ')[0];
+  ensurePlanSlots(m);
+  const loading = !st.loaded.has(m);
+  const items = loading ? [] : planItems(m), toBook = items.filter(i => i.state === 'book');
+  const each = price(), total = each * toBook.length;
+  const row = i => {
+    const when = `<span class="grow"><b>${esc(fmtDate(i.date))}</b> · ${esc(timeRange({ time: i.time, minutes: st.lesson.minutes }))}</span>`;
+    const key = esc(i.date + ' ' + i.time), label = esc(`${fmtDate(i.date)} ${fmtTime(i.time)}`);
+    if (i.state === 'book') return `<li>${when}<span class="pp">${esc(money(each))}</span><button class="pm" data-act="planSkip" data-k="${key}" aria-label="Skip ${label}">−</button></li>`;
+    if (i.state === 'skip') return `<li class="off">${when}<span class="pp">Skipped</span><button class="pm plus" data-act="planSkip" data-k="${key}" aria-label="Add ${label} back">+</button></li>`;
+    if (i.state === 'booked') return `<li class="done">${when}<span class="lstat paid">${ICON.check}Booked</span></li>`;
+    if (i.state === 'full') return `<li class="off">${when}<span class="pp">KJ isn’t free</span></li>`;
+    return `<li class="off">${when}<span class="pp">Opens later</span></li>`;
+  };
+  const method = toBook.length && credits() >= toBook.length ? 'package' : venmoHandle(st.settings.venmoHandle) ? 'venmo' : 'bill';
+  const cta = st.busy ? `Booking… ${st.progress || ''}` : method === 'package' ? `Book with ${plural(toBook.length, 'package lesson')}`
+    : method === 'venmo' ? `Book & pay ${money(total)} in Venmo` : `Book ${plural(toBook.length, 'lesson')} · add to my bill`;
+  return `<section class="card plan" aria-labelledby="plan-h">
+    <div class="row between"><h2 class="h3" id="plan-h">Monthly schedule</h2><button class="link-btn" style="padding:4px 0" data-act="editWeekly">Change</button></div>
+    <p class="small muted" style="margin-top:-6px">${esc(weeklyText(w))}</p>
+    <div class="seg two" role="group" aria-label="Month">${[cur, next].map(x => `<button aria-pressed="${x === m}" data-act="planMonth" data-m="${x}">${esc(fmtDate(x, 'month').split(' ')[0])}</button>`).join('')}</div>
+    ${st.error && st.step === 'home' ? `<p class="error" role="alert">${esc(st.error)}</p>` : ''}
+    ${loading ? '<p class="loading" style="padding:16px">Checking KJ’s schedule…</p>'
+      : items.length ? `<ul class="picklist planlist">${items.map(row).join('')}</ul>` : `<p class="muted">No more ${esc(DAYS[w[0].dow])}s left in ${esc(mName)}.</p>`}
+    ${loading ? '' : `<button class="addone" data-act="planAdd">${ICON.plus}Add a lesson</button>`}
+    ${toBook.length ? `<div class="divider"></div>
+      <div class="kv total"><span>${esc(mName)} · ${esc(plural(toBook.length, 'lesson'))}</span><span>${esc(money(total))}</span></div>
+      <button class="btn ${method === 'venmo' ? 'btn-blue' : 'btn-ball'}" data-act="planPay" ${st.busy ? 'disabled' : ''}>${esc(cta)}</button>
+      <button class="link-btn" style="padding:4px 0" data-act="planOther">Other ways to pay</button>`
+      : !loading && items.some(i => i.state === 'booked') ? `<p class="notice">${ICON.check}${esc(mName)} is booked.${m === cur ? ' Tap ' + esc(fmtDate(next, 'month').split(' ')[0]) + ' to plan ahead.' : ''}</p>` : ''}
+  </section>`;
+}
+
+function scheduleScreen() {
+  const d = st.weeklyDraft;
+  const days = DAYS.map((n, i) => [i, n]).filter(([i]) => startTimes(i).length);
+  const rows = d.map((x, i) => `<div class="wkrow">
+      <div class="field"><label for="wk-d-${i}">Day</label><select id="wk-d-${i}" data-wk="${i}" data-f="dow">${days.map(([v, n]) => `<option value="${v}" ${v === x.dow ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+      <div class="field"><label for="wk-t-${i}">Time</label><select id="wk-t-${i}" data-wk="${i}" data-f="time">${startTimes(x.dow).map(t => `<option value="${t}" ${t === x.time ? 'selected' : ''}>${esc(fmtTime(t))}</option>`).join('')}</select></div>
+      <button class="mini" data-act="wkRemove" data-i="${i}" aria-label="Remove ${esc(DAYS[x.dow])}">✕</button></div>`).join('');
+  return `${barHTML({ back: { act: 'home', label: 'Back' } })}
+<main class="main">
+  <div class="stack-sm"><p class="label">Monthly schedule</p><h1 class="title">Your usual lessons</h1>
+    <p class="muted">Pick the day and time you play each week. Every month they fill in for you with the total to pay. You can still skip or add lessons any month.</p></div>
+  ${st.error ? `<p class="error" role="alert">${esc(st.error)}</p>` : ''}
+  <section class="card">
+    ${rows || '<p class="muted">No days yet.</p>'}
+    ${d.length < 3 ? `<button class="addone" data-act="wkAdd">${ICON.plus}Add ${d.length ? 'another day' : 'a day'}</button>` : ''}
+    <p class="small muted">${esc(st.lesson.name)} · ${esc(st.lesson.minutes)} min · ${esc(money(price()))} each</p>
+  </section>
+  <button class="btn btn-ball" data-act="saveWeekly" ${st.busy ? 'disabled' : ''}>${st.busy ? 'Saving…' : 'Save my schedule'}</button>
+  ${weekly().length ? '<button class="link-btn" data-act="clearWeekly">Clear my schedule</button>' : ''}
+</main>`;
+}
+function newWeeklyRow() {
+  const used = new Set(st.weeklyDraft.map(x => x.dow));
+  const dow = [2, 4, 1, 3, 5, 6, 0].find(i => !used.has(i) && startTimes(i).length) ?? [0, 1, 2, 3, 4, 5, 6].find(i => startTimes(i).length);
+  const prev = st.weeklyDraft[st.weeklyDraft.length - 1], ts = startTimes(dow);
+  return { dow, time: prev && ts.includes(prev.time) ? prev.time : ts.find(t => t >= '16:00') || ts[0] };
+}
+async function saveWeekly(list) {
+  st.busy = true; st.error = ''; render();
+  try {
+    const clean = list.map(x => ({ dow: Number(x.dow), time: x.time }));
+    await api.setWeekly(token, clean);
+    st.link.weekly = clean;
+    st.planMonth = null; st.planSkip = new Set();
+    st.busy = false; st.flash = clean.length ? 'Saved. Your lessons fill in every month.' : 'Your monthly schedule is cleared.'; go('home');
+  } catch (e) {
+    console.error(e); st.busy = false; st.error = 'Couldn’t save your schedule. Please try again.'; render();
+  }
+}
+
 // ---------- screens ----------
 function homeScreen() {
   const s = st.settings, list = upcoming();
@@ -231,13 +379,14 @@ function homeScreen() {
 <main class="main">
   ${st.flash ? `<p class="notice" role="status">${ICON.check}${esc(st.flash)}</p>` : ''}
   <h1 class="title">Hi ${esc(st.link.firstName)}</h1>
+  ${planHTML()}
   ${balanceHTML()}
   <section class="card" aria-labelledby="lessons-h" style="gap:4px">
     <div class="row between"><h2 class="h3" id="lessons-h">Your lessons</h2>${list.length ? `<span class="small muted">${esc(plural(list.length, 'lesson'))} booked</span>` : ''}</div>
     ${list.length ? lessonListHTML(list) : '<p class="muted" style="padding:8px 0">No lessons booked yet.</p>'}
     ${list.length ? '<p class="small muted" style="padding-top:6px">Tap a lesson to move it, cancel it, or add it to your calendar.</p>' : ''}
   </section>
-  <button class="btn btn-ball" data-act="start">Book a lesson ${ICON.arrow}</button>
+  <button class="btn ${weekly().length ? 'btn-line' : 'btn-ball'}" data-act="start">Book ${weekly().length ? 'a single' : 'a'} lesson ${ICON.arrow}</button>
   ${textKJ() ? `<div class="grid2">
     <button class="btn btn-line btn-sm" data-act="history">${ICON.bill}Account history</button>
     ${textKJ('Text KJ', 'btn btn-line btn-sm')}
@@ -282,11 +431,25 @@ function historyScreen() {
 <main class="main">${accountCard(true)}</main>`;
 }
 
+// Weekly repeats of the last time picked, for the rest of that month: same weekday, same time, still open.
+function weeklyMore() {
+  const lp = st.lastPick;
+  if (!lp || st.moving || !st.month || lp.date.slice(0, 7) !== st.month.slice(0, 7)) return [];
+  const out = [];
+  for (let d = addDays(lp.date, 7); d.slice(0, 7) === lp.date.slice(0, 7); d = addDays(d, 7)) {
+    const list = times(d);
+    if (list && list.some(x => x.t === lp.time && !x.picked)) out.push(d);
+  }
+  return out;
+}
+const MAX_PICKS = 12;
+
 function pickScreen() {
   const m = st.month || monthStart(todayStr());
   const first = dowOf(m), n = daysInMonth(m);
   const canPrev = m > monthStart(todayStr());
   const canNext = m < monthStart(addDays(todayStr(), 60));
+  const mv = st.moving;
   let cells = '';
   for (let i = 0; i < first; i++) cells += '<div class="day" aria-hidden="true"></div>';
   for (let d = 1; d <= n; d++) {
@@ -294,20 +457,22 @@ function pickScreen() {
     const list = times(ds);
     const open = !!(list && list.length);
     const full = !!(list && list.hasHours && !open);
-    if (ds === st.date) cells += `<div class="day"><button aria-pressed="true" aria-label="${esc(fmtDate(ds, 'long'))}, selected">${d}<span class="dot"></span></button></div>`;
-    else if (open) cells += `<div class="day"><button aria-pressed="false" data-act="day" data-d="${ds}" aria-label="${esc(fmtDate(ds, 'long'))}, has openings">${d}<span class="dot"></span></button></div>`;
+    const np = mv ? 0 : st.picks.filter(p => p.date === ds).length;
+    const pk = np ? ' class="picked"' : '', pkText = np ? `, ${plural(np, 'lesson')} picked` : '';
+    if (ds === st.date) cells += `<div class="day"><button${pk} aria-pressed="true" aria-label="${esc(fmtDate(ds, 'long'))}, selected${pkText}">${d}<span class="dot"></span></button></div>`;
+    else if (open) cells += `<div class="day"><button${pk} aria-pressed="false" data-act="day" data-d="${ds}" aria-label="${esc(fmtDate(ds, 'long'))}, has openings${pkText}">${d}<span class="dot"></span></button></div>`;
     else cells += `<div class="day"><span class="off${full ? ' full' : ''}" ${full ? `aria-label="${esc(fmtDate(ds, 'long'))}, fully booked"` : ''}>${d}</span></div>`;
   }
   const list = st.date ? (times(st.date) || []) : [];
-  const slots = list.map(x => x.taken
-    ? `<button class="slot" disabled aria-label="${esc(fmtTime(x.t))}, taken">${esc(fmtTime(x.t))}</button>`
-    : `<button class="slot" aria-pressed="${x.t === st.time}" data-act="time" data-t="${x.t}">${esc(fmtTime(x.t))}</button>`).join('');
-  const ready = st.date && st.time;
-  const mv = st.moving;
-  return `${barHTML({ back: { act: 'home', label: 'Back' } })}
+  const slots = list.map(x => mv
+    ? `<button class="slot" aria-pressed="${x.t === st.time}" data-act="time" data-t="${x.t}">${esc(fmtTime(x.t))}</button>`
+    : x.picked
+      ? `<button class="slot" aria-pressed="true" data-act="time" data-t="${x.t}" aria-label="${esc(fmtTime(x.t))}, picked. Tap to remove.">✓ ${esc(fmtTime(x.t))}</button>`
+      : `<button class="slot" aria-pressed="false" data-act="time" data-t="${x.t}">${esc(fmtTime(x.t))}</button>`).join('');
+  const head = `${barHTML({ back: { act: 'home', label: 'Back' } })}
 <main class="main">
-  <div class="stack-sm"><p class="label">${mv ? 'Move your lesson' : 'Step 1 of 2'}</p><h1 class="title">${mv ? 'Pick a new day and time' : 'Pick a day and time'}</h1>
-    ${mv ? `<p class="muted">Now: ${esc(fmtDate(mv.date))} · ${esc(fmtTime(mv.time))}</p>` : ''}</div>
+  <div class="stack-sm"><p class="label">${mv ? 'Move your lesson' : 'Step 1 of 2'}</p><h1 class="title">${mv ? 'Pick a new day and time' : 'Pick your lessons'}</h1>
+    <p class="muted">${mv ? `Now: ${esc(fmtDate(mv.date))} · ${esc(fmtTime(mv.time))}` : 'Tap a time to add it. Add one lesson or plan out the whole month.'}</p></div>
   ${st.error ? `<p class="error" role="alert">${esc(st.error)}</p>` : ''}
   <section class="card" style="gap:8px">
     <div class="row between"><h2 class="h3">${esc(fmtDate(m, 'month'))}</h2>
@@ -317,56 +482,86 @@ function pickScreen() {
       </div></div>
     <div class="cal">${['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(x => `<span class="dow" aria-hidden="true">${x}</span>`).join('')}${st.busy ? '' : cells}</div>
     ${st.busy ? '<p class="loading" style="padding:30px">Loading open times…</p>' : ''}
-    <div class="legend"><span><span class="dot" style="width:6px;height:6px;border-radius:3px;background:var(--ball)"></span>Openings</span><span><span style="text-decoration:line-through">13</span>Fully booked</span></div>
+    <div class="legend"><span><span class="dot" style="width:6px;height:6px;border-radius:3px;background:var(--ball)"></span>Openings</span>${mv ? '' : '<span><span class="ring"></span>Picked</span>'}<span><span style="text-decoration:line-through">13</span>Fully booked</span></div>
   </section>
   ${st.date && !st.busy ? `<section class="stack">
     <h2 class="label">Times on ${esc(fmtDate(st.date))}</h2>
     ${slots ? `<div class="slots q">${slots}</div>` : '<p class="empty">No times this day.</p>'}
   </section>` : ''}
-  ${!st.busy && !st.date ? `<p class="empty">No open times right now. ${textKJ('Text KJ', 'link-btn')}</p>` : ''}
+  ${!st.busy && !st.date ? `<p class="empty">No open times right now. ${textKJ('Text KJ', 'link-btn')}</p>` : ''}`;
+
+  if (mv) {
+    const ready = st.date && st.time;
+    return `${head}
   <section class="card">
-    <div class="stack-sm"><p class="label">${mv ? 'New time' : 'Your lesson'}</p><p class="h3">${esc(mv ? mv.lessonName : st.lesson.name)} · ${esc(mv ? mv.minutes : st.lesson.minutes)} min</p>
+    <div class="stack-sm"><p class="label">New time</p><p class="h3">${esc(mv.lessonName)} · ${esc(mv.minutes)} min</p>
       <p class="muted">${ready ? `${esc(fmtDate(st.date))} · ${esc(fmtTime(st.time))}–${esc(fmtTime(endTime(st.time, lessonMinutes())))}` : 'Pick a day and time'}</p></div>
-    <button class="btn btn-ball" data-act="${mv ? 'toMove' : 'toPay'}" ${ready ? '' : 'disabled'}>${mv ? 'Review the move' : 'Continue to payment'} ${ICON.arrow}</button>
+    <button class="btn btn-ball" data-act="toMove" ${ready ? '' : 'disabled'}>Review the move ${ICON.arrow}</button>
   </section>
+</main>`;
+  }
+
+  const more = weeklyMore(), lp = st.lastPick;
+  const repeat = more.length && st.picks.length < MAX_PICKS
+    ? `<button class="btn btn-line" data-act="repeat">${ICON.cal}Add every ${esc(fmtDate(lp.date, 'long').split(',')[0])} at ${esc(fmtTime(lp.time))} this month (+${more.length})</button>` : '';
+  const picks = chosen(), each = price(), total = each * picks.length;
+  return `${head}
+  ${repeat}
+  <section class="card" aria-labelledby="picks-h" style="gap:4px">
+    <div class="row between"><h2 class="h3" id="picks-h">Lessons to book</h2>${picks.length ? `<span class="small muted">${esc(st.lesson.name)} · ${esc(st.lesson.minutes)} min</span>` : ''}</div>
+    ${picks.length ? `<ul class="picklist">${picks.map(p => `<li><span class="grow"><b>${esc(fmtDate(p.date))}</b> · ${esc(timeRange({ time: p.time, minutes: lessonMinutes() }))}</span>
+        <span class="pp">${esc(money(each))}</span>
+        <button class="mini" data-act="unpick" data-d="${p.date}" data-t="${p.time}" aria-label="Remove ${esc(fmtDate(p.date))} ${esc(fmtTime(p.time))}">✕</button></li>`).join('')}</ul>
+      <div class="kv total"><span>Total · ${esc(plural(picks.length, 'lesson'))}</span><span>${esc(money(total))}</span></div>`
+      : '<p class="muted" style="padding:6px 0">Nothing yet. Tap a time above to add it.</p>'}
+  </section>
+  ${picks.length ? `<div class="pickbar"><span class="grow"><b>${esc(plural(picks.length, 'lesson'))}</b><span>${esc(money(total))}</span></span>
+    <button class="btn btn-ball" data-act="toPay">Review &amp; pay ${ICON.arrow}</button></div>` : ''}
 </main>`;
 }
 
 function payScreen() {
-  const s = st.settings, rate = money(price()), c = credits();
-  const opt = (id, title, sub, badge, cls = '') => `<button class="option" aria-pressed="${st.method === id}" data-act="method" data-m="${id}">
+  const s = st.settings, c = credits(), each = price();
+  const all = st.picks.slice().sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  const picks = chosen(), n = picks.length, total = money(each * n), handle = venmoHandle(s.venmoHandle);
+  const pkgOk = c >= n && n > 0;
+  const opt = (id, title, sub, badge, cls = '', off = false) => `<button class="option" aria-pressed="${st.method === id}" data-act="method" data-m="${id}" ${off ? 'disabled style="opacity:.5"' : ''}>
     <span class="radio"></span><span class="grow"><span class="t">${title}</span><span class="s">${sub}</span></span><span class="badge ${cls}">${badge}</span></button>`;
-  const handle = venmoHandle(s.venmoHandle);
-  const monthName = fmtDate(st.date, 'month').split(' ')[0];
-  const cta = st.method === 'package' ? 'Book with a package lesson' : st.method === 'venmo' ? `Book & pay ${rate} with Venmo`
-    : st.method === 'bill' ? `Book · add to my ${monthName} bill` : 'Book now, pay at lesson';
-  const note = st.method === 'package' ? `Nothing to pay today. You'll have ${plural(c - 1, 'package lesson')} left.`
-    : st.method === 'venmo' ? 'Next you’ll open Venmo with the amount and lesson date filled in.'
-    : st.method === 'bill' ? 'Nothing to pay today. KJ sends one bill for the month, and you can see it on this page.'
-    : 'Your spot is held. KJ marks it paid when you hand it over.';
+  const lessonsWord = n === 1 ? 'lesson' : `${n} lessons`;
+  const cta = !n ? 'Pick at least one lesson'
+    : st.method === 'package' ? `Book with ${plural(n, 'package lesson')}`
+    : st.method === 'venmo' ? `Book & pay ${total} in Venmo`
+    : st.method === 'bill' ? `Book ${lessonsWord} · add to my bill` : `Book ${lessonsWord}, pay at the lesson${n === 1 ? '' : 's'}`;
+  const note = st.method === 'package' ? `Nothing to pay today. You'll have ${plural(c - n, 'package lesson')} left.`
+    : st.method === 'venmo' ? `Next you’ll open Venmo with ${total} and the lesson dates filled in.`
+    : st.method === 'bill' ? 'Nothing to pay today. KJ sends one bill for the month, and you can see it on your page.'
+    : `Your spot${n === 1 ? ' is' : 's are'} held. Bring ${money(each)} to each lesson. KJ marks it paid when you hand it over.`;
   return `${barHTML({ back: { act: 'pick', label: 'Back to times' } })}
 <main class="main">
-  <div class="stack-sm"><p class="label">Step 2 of 2</p><h1 class="title">Pay and you're booked</h1></div>
+  <div class="stack-sm"><p class="label">Step 2 of 2</p><h1 class="title">Review and pay</h1></div>
   ${st.error ? `<p class="error" role="alert">${esc(st.error)}</p>` : ''}
-  <section class="card" style="gap:10px">
-    <div class="kv"><span>Lesson</span><span>${esc(st.lesson.name)} · ${esc(st.lesson.minutes)} min</span></div>
-    <div class="kv"><span>When</span><span>${esc(fmtDate(st.date))} · ${esc(fmtTime(st.time))}–${esc(fmtTime(endTime(st.time, st.lesson.minutes)))}</span></div>
-    ${s.location ? `<div class="kv"><span>Where</span><span>${esc(s.location)}</span></div>` : ''}
+  <section class="card" style="gap:6px" aria-labelledby="rev-h">
+    <div class="row between"><h2 class="h3" id="rev-h">Your lessons</h2><span class="small muted">${esc(st.lesson.name)} · ${esc(st.lesson.minutes)} min</span></div>
+    <ul class="picklist">${all.map(p => `<li><button class="checkline" role="checkbox" aria-checked="${!p.skip}" data-act="skip" data-d="${p.date}" data-t="${p.time}">
+        <span class="box" aria-hidden="true">${p.skip ? '' : ICON.check}</span>
+        <span class="grow"><b>${esc(fmtDate(p.date))}</b> · ${esc(timeRange({ time: p.time, minutes: lessonMinutes() }))}</span>
+        <span class="pp">${p.skip ? '–' : esc(money(each))}</span></button></li>`).join('')}</ul>
+    <button class="link-btn" style="align-self:flex-start;padding:8px 0" data-act="pick">${ICON.plus}Add more lessons</button>
     <div class="divider"></div>
-    <div class="kv" style="align-items:baseline"><span style="color:var(--ink);font-weight:700;font-size:17px">Price</span><span style="font-size:20px;font-weight:700">${rate}</span></div>
-    <p class="small muted" style="text-align:right;margin-top:-6px">${esc(st.lesson.minutes)} min at ${esc(money(st.link.rate))}/hour</p>
+    <div class="kv total"><span>Total · ${esc(plural(n, 'lesson'))}</span><span>${esc(total)}</span></div>
+    <p class="small muted" style="text-align:right">${esc(st.lesson.minutes)} min at ${esc(money(st.link.rate))}/hour = ${esc(money(each))} each</p>
   </section>
-  ${balanceCard()}
   <section class="stack">
     <h2 class="label">How do you want to pay?</h2>
-    ${c ? opt('package', 'Package lesson', `${plural(c, 'lesson')} left · already paid`, 'Prepaid', 'ball') : ''}
-    ${opt('bill', 'Monthly bill', `Add to my ${esc(monthName)} bill · pay once for the month`, c ? 'Monthly' : 'Usual', c ? '' : 'ball')}
-    ${handle ? opt('venmo', 'Venmo now', `Pay this lesson now · @${esc(handle)}`, 'Pay now') : ''}
-    ${opt('cash', 'Cash', 'Pay at your lesson', 'At lesson')}
+    ${handle ? opt('venmo', 'Venmo now', `Pay ${esc(total)} now · @${esc(handle)}`, 'Pay now', 'ball') : ''}
+    ${c ? opt('package', 'Package lessons', pkgOk ? `${plural(c, 'lesson')} left · already paid` : `You have ${plural(c, 'lesson')} left. Pick ${c} or fewer to use them.`, 'Prepaid', '', !pkgOk) : ''}
+    ${opt('bill', 'Monthly bill', 'Add to my bill · pay once for the month', 'Later')}
+    ${opt('cash', 'Cash', 'Pay at each lesson', 'At lesson')}
     ${opt('check', 'Check', `Payable to ${esc(s.checkName || 'Coach KJ')}`, 'At lesson')}
   </section>
+  ${balanceCard()}
   <section class="stack-sm" style="gap:8px">
-    <button class="btn ${st.method === 'venmo' ? 'btn-blue' : 'btn-ball'}" data-act="confirm" ${st.busy ? 'disabled' : ''}>${st.busy ? 'Booking…' : esc(cta)}</button>
+    <button class="btn ${st.method === 'venmo' ? 'btn-blue' : 'btn-ball'}" data-act="confirm" ${st.busy || !n ? 'disabled' : ''}>${st.busy ? `Booking… ${st.progress || ''}` : esc(cta)}</button>
     <p class="small muted center">${esc(note)}</p>
   </section>
   ${!c ? `<p class="center small muted">Coming often? ${textKJ('Ask KJ about a lesson package', 'link-btn', 'Hi KJ, I’m interested in a lesson package.') || 'Ask KJ about a lesson package.'}</p>` : ''}
@@ -427,32 +622,40 @@ function cancelConfirmScreen() {
 </main>`;
 }
 
+// After booking: what was booked, and one Venmo link for the total when paying now.
+function venmoNote(list) {
+  const days = list.map(p => fmtDate(p.date, 'md')).join(', ');
+  const note = `Coach KJ – ${list.length === 1 ? st.lesson.name : plural(list.length, 'lesson')} ${days}`;
+  return note.length > 280 ? note.slice(0, 277) + '…' : note;
+}
 function doneScreen() {
-  const s = st.settings, rate = money(price()), m = st.lastMethod;
-  const when = `${fmtDate(st.date)} · ${fmtTime(st.time)}`;
+  const s = st.settings, m = st.lastMethod, list = st.booked, n = list.length, each = price(), total = money(each * n);
   let payPart = '';
   if (m === 'package') {
     payPart = `<p>Paid with your package. <b>${esc(plural(credits(), 'package lesson'))} left.</b></p>`;
   } else if (m === 'bill') {
-    payPart = `<p>Added to your <b>${esc(fmtDate(st.date, 'month').split(' ')[0])} bill</b>. Nothing to pay today.</p><p class="small muted">KJ sends one bill for the month. You can see it, and pay it, from this page anytime.</p>`;
+    payPart = `<p>Added to your <b>monthly bill</b>. Nothing to pay today.</p><p class="small muted">KJ sends one bill for the month. You can see it, and pay it, from your page anytime.</p>`;
   } else if (m === 'venmo') {
-    const href = venmoHref(s.venmoHandle, price(), `Coach KJ – ${st.lesson.name} ${fmtDate(st.date, 'md')} ${fmtTime(st.time)}`);
-    payPart = `<a class="btn btn-ball" href="${esc(href)}">Open Venmo · pay ${rate}</a><p class="small muted">Sends to @${esc(venmoHandle(s.venmoHandle))}. KJ confirms it and marks you paid.</p>`;
+    payPart = `<div class="kv total"><span>Total</span><span>${esc(total)}</span></div>
+      <a class="btn btn-ball" href="${esc(venmoHref(s.venmoHandle, each * n, venmoNote(list)))}">Pay ${esc(total)} in Venmo</a>
+      <p class="small muted">Sends to @${esc(venmoHandle(s.venmoHandle))} with your lesson dates in the note. KJ confirms it and marks you paid.</p>`;
   } else if (m === 'cash') {
-    payPart = `<p>Bring <b>${rate}</b> in cash to your lesson.</p>`;
+    payPart = `<p>Bring <b>${esc(money(each))}</b> in cash to ${n === 1 ? 'your lesson' : 'each lesson'}.</p>`;
   } else {
-    payPart = `<p>Bring a check for <b>${rate}</b>, payable to ${esc(s.checkName || 'Coach KJ')}.</p>`;
+    payPart = `<p>Bring a check for <b>${esc(money(each))}</b> to ${n === 1 ? 'your lesson' : 'each lesson'}, payable to ${esc(s.checkName || 'Coach KJ')}.</p>`;
   }
   return `${barHTML({})}
 <main class="main">
   <section class="card dark center" style="align-items:center;gap:12px;padding:26px 20px">
     <svg class="check" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="30" fill="#C9A35B"/><path d="M19 33l9 9 17-19" stroke="#0F2A22" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
     <h1 class="brand" style="font-size:42px;line-height:1">You’re booked</h1>
-    <p style="font-weight:600">${esc(when)} with Coach KJ</p>
+    <p style="font-weight:600">${n === 1 ? `${esc(fmtDate(list[0].date))} · ${esc(fmtTime(list[0].time))} with Coach KJ` : `${esc(plural(n, 'lesson'))} with Coach KJ`}</p>
     <p class="muted small">${esc(st.lesson.name)} · ${esc(st.lesson.minutes)} min${s.location ? ' · ' + esc(s.location) : ''}</p>
   </section>
+  ${st.failed.length ? `<p class="error" role="alert">${esc(st.failed.map(p => `${fmtDate(p.date)} · ${fmtTime(p.time)}`).join(', '))} ${st.failed.length === 1 ? 'was' : 'were'} just taken, so ${st.failed.length === 1 ? 'it wasn’t' : 'they weren’t'} booked.</p>` : ''}
+  ${n > 1 ? `<section class="card" style="gap:4px"><h2 class="h3">Your new lessons</h2><ul class="picklist">${list.map(p => `<li><span class="grow"><b>${esc(fmtDate(p.date))}</b> · ${esc(timeRange({ time: p.time, minutes: lessonMinutes() }))}</span><span class="pp">${m === 'package' ? 'Package' : esc(money(each))}</span></li>`).join('')}</ul></section>` : ''}
   <section class="card">${payPart}</section>
-  <button class="btn btn-line" data-act="ics">${ICON.cal}Add to my calendar</button>
+  <button class="btn btn-line" data-act="ics">${ICON.cal}Add ${n === 1 ? 'it' : 'them'} to my calendar</button>
   <p class="center small muted" style="margin-top:-8px">Your phone will remind you the day before and 1 hour before.</p>
   <button class="btn btn-line" data-act="home">See my lessons</button>
   <p class="center small muted">${esc(policyText(policy()))}</p>
@@ -466,6 +669,7 @@ function render() {
     case 'lesson': html = st.lessons.some(l => l.id === st.viewing) ? lessonScreen() : homeScreen(); break;
     case 'bill': html = billScreen(); break;
     case 'history': html = historyScreen(); break;
+    case 'schedule': html = scheduleScreen(); break;
     case 'pick': html = pickScreen(); break;
     case 'pay': html = payScreen(); break;
     case 'moveConfirm': html = moveConfirmScreen(); break;
@@ -483,6 +687,13 @@ function render() {
 function go(step) { st.step = step; st.error = ''; if (step !== 'home') st.flash = ''; render(); window.scrollTo(0, 0); }
 
 app.addEventListener('input', e => { if (e.target.id === 'cancel-note') st.cancelNote = e.target.value; });
+app.addEventListener('change', e => {
+  const i = e.target.dataset.wk, x = i != null && st.weeklyDraft[i];
+  if (!x) return;
+  if (e.target.dataset.f === 'dow') { x.dow = Number(e.target.value); const ts = startTimes(x.dow); if (!ts.includes(x.time)) x.time = ts[0]; }
+  else x.time = e.target.value;
+  render();
+});
 
 app.addEventListener('click', async e => {
   const el = e.target.closest('[data-act]');
@@ -490,22 +701,54 @@ app.addEventListener('click', async e => {
   const act = el.dataset.act;
   if (el.tagName === 'A' && el.getAttribute('href') === '#') e.preventDefault();
   const lesson = el.dataset.id ? st.lessons.find(l => l.id === el.dataset.id) : null;
-  if (act === 'start') { st.moving = null; st.flash = ''; startPicking(); }
+  if (act === 'start') { st.moving = null; st.flash = ''; st.picks = []; st.lastPick = null; st.method = null; startPicking(); }
   else if (act === 'home') { e.preventDefault(); st.moving = null; st.cancelling = null; go('home'); }
   else if (act === 'open' && lesson) { e.preventDefault(); st.moving = null; st.cancelling = null; st.viewing = lesson.id; go('lesson'); }
   else if (act === 'bill' || act === 'history') { st.showAll = false; go(act); }
+  // monthly schedule
+  else if (act === 'planMonth') { st.planMonth = el.dataset.m; st.error = ''; render(); }
+  else if (act === 'planSkip') { const k = el.dataset.k; if (st.planSkip.has(k)) st.planSkip.delete(k); else st.planSkip.add(k); render(); }
+  else if (act === 'planPay' || act === 'planOther' || act === 'planAdd') {
+    const items = planItems(st.planMonth).filter(i => i.state === 'book').map(({ date, time }) => ({ date, time }));
+    st.moving = null; st.flash = ''; st.error = ''; st.picks = items; st.lastPick = null; st.method = null;
+    if (act === 'planAdd') return startPicking(st.planMonth);
+    if (!items.length) return;
+    st.method = defaultMethod();
+    if (act === 'planPay') return confirmBooking();
+    st.month = st.planMonth; st.date = items[0].date; go('pay');
+  }
+  else if (act === 'editWeekly') { st.weeklyDraft = weekly().map(x => ({ ...x })); if (!st.weeklyDraft.length) st.weeklyDraft.push(newWeeklyRow()); go('schedule'); }
+  else if (act === 'wkAdd') { if (st.weeklyDraft.length < 3) st.weeklyDraft.push(newWeeklyRow()); render(); }
+  else if (act === 'wkRemove') { st.weeklyDraft.splice(Number(el.dataset.i), 1); render(); }
+  else if (act === 'saveWeekly') { if (!st.weeklyDraft.length) { st.error = 'Add a day first, or tap Clear my schedule.'; return render(); } saveWeekly(st.weeklyDraft); }
+  else if (act === 'clearWeekly') saveWeekly([]);
   else if (act === 'pick') { e.preventDefault(); go('pick'); }
   else if (act === 'day') { st.date = el.dataset.d; st.time = null; render(); }
-  else if (act === 'time') { st.time = el.dataset.t; render(); }
+  else if (act === 'time') {
+    const t = el.dataset.t;
+    if (st.moving) { st.time = t; return render(); }
+    const i = st.picks.findIndex(p => p.date === st.date && p.time === t);
+    if (i >= 0) { st.picks.splice(i, 1); if (st.lastPick && st.lastPick.date === st.date && st.lastPick.time === t) st.lastPick = null; }
+    else if (st.picks.length >= MAX_PICKS) st.error = `You can book up to ${MAX_PICKS} lessons at a time.`;
+    else { st.picks.push({ date: st.date, time: t }); st.lastPick = { date: st.date, time: t }; st.error = ''; }
+    render();
+  }
+  else if (act === 'unpick') { st.picks = st.picks.filter(p => !(p.date === el.dataset.d && p.time === el.dataset.t)); if (st.lastPick && st.lastPick.date === el.dataset.d && st.lastPick.time === el.dataset.t) st.lastPick = null; render(); }
+  else if (act === 'repeat') { const lp = st.lastPick; weeklyMore().slice(0, MAX_PICKS - st.picks.length).forEach(d => st.picks.push({ date: d, time: lp.time })); st.lastPick = null; render(); }
+  else if (act === 'skip') {
+    const p = st.picks.find(x => x.date === el.dataset.d && x.time === el.dataset.t);
+    if (p) p.skip = !p.skip;
+    if (st.method === 'package' && credits() < chosen().length) st.method = defaultMethod();
+    render();
+  }
   else if (act === 'month') {
     st.busy = true; render();
     try { await loadMonth(addMonths(st.month, Number(el.dataset.n))); } catch (err) { st.error = 'Could not load that month.'; }
     st.busy = false; render();
   }
   else if (act === 'toPay') {
-    if (!st.date || !st.time) return;
-    if (credits() > 0) st.method = 'package';
-    else if (st.method === 'package') st.method = 'bill';
+    if (!chosen().length) return;
+    if (!st.method || (st.method === 'package' && credits() < chosen().length)) st.method = defaultMethod();
     go('pay');
   }
   else if (act === 'toMove') { if (st.date && st.time) go('moveConfirm'); }
@@ -518,13 +761,18 @@ app.addEventListener('click', async e => {
   else if (act === 'reason') { st.cancelReason = el.dataset.r; render(); }
   else if (act === 'billMonth') { st.billMonth = addMonths(st.billMonth, Number(el.dataset.n)); render(); }
   else if (act === 'doCancel') doCancel();
-  else if (act === 'ics') saveIcs(st.lesson.name, st.date, st.time, st.lesson.minutes);
+  else if (act === 'ics') downloadFile('coach-kj-lessons.ics', icsMany(st.booked.map(p => icsEvent(st.lesson.name, p.date, p.time, st.lesson.minutes))), 'text/calendar');
   else if (act === 'icsLesson' && lesson) saveIcs(lesson.lessonName, lesson.date, lesson.time, lesson.minutes);
 });
 
-function saveIcs(name, date, time, minutes) {
-  downloadFile('coach-kj-lesson.ics', icsText({ title: `Tennis with Coach KJ (${name})`, date, time, minutes,
-    location: st.settings.location, description: `Your lessons: ${location.href.split('#')[0]}` }), 'text/calendar');
+function icsEvent(name, date, time, minutes) {
+  return { title: `Tennis with Coach KJ (${name})`, date, time, minutes, location: st.settings.location, description: `Your lessons: ${location.href.split('#')[0]}` };
+}
+function saveIcs(name, date, time, minutes) { downloadFile('coach-kj-lesson.ics', icsText(icsEvent(name, date, time, minutes)), 'text/calendar'); }
+// Package if it covers every lesson, else Venmo now (pay the total), else the monthly bill.
+function defaultMethod() {
+  const n = chosen().length;
+  return n && credits() >= n ? 'package' : venmoHandle(st.settings.venmoHandle) ? 'venmo' : 'bill';
 }
 
 async function retakeTime(message) {
@@ -535,19 +783,32 @@ async function retakeTime(message) {
 }
 
 async function confirmBooking() {
-  if (st.busy) return;
+  const list = chosen();
+  if (st.busy || !list.length) return;
+  if (st.method === 'package' && credits() < list.length) { st.error = `You have ${plural(credits(), 'package lesson')} left. Remove some lessons or pick another way to pay.`; return render(); }
   st.busy = true; st.error = ''; render();
-  try {
-    await api.bookAsCustomer(token, st.link, { date: st.date, time: st.time, lessonTypeId: st.lesson.id, lessonName: st.lesson.name, minutes: Number(st.lesson.minutes) || 60, method: st.method });
-    st.lastMethod = st.method;
-    await refreshMine();
-    st.busy = false; go('done');
-  } catch (e) {
-    console.error(e);
-    st.busy = false;
-    if (e && (e.code === 'permission-denied' || e.code === 'already-exists')) await retakeTime('Sorry, that time was just taken. Please pick another.');
-    else { st.error = 'Something went wrong booking your lesson. Please try again, or text KJ.'; render(); }
+  const booked = [], failed = [];
+  let otherError = false;
+  for (let i = 0; i < list.length; i++) {
+    const p = list[i];
+    st.progress = list.length > 1 ? `${i + 1} of ${list.length}` : ''; render();
+    try {
+      await api.bookAsCustomer(token, st.link, { date: p.date, time: p.time, lessonTypeId: st.lesson.id, lessonName: st.lesson.name, minutes: Number(st.lesson.minutes) || 60, method: st.method });
+      booked.push(p);
+    } catch (e) {
+      console.error(e); failed.push(p);
+      if (!(e && (e.code === 'permission-denied' || e.code === 'already-exists'))) otherError = true;
+    }
   }
+  st.busy = false; st.progress = '';
+  if (!booked.length) {
+    if (otherError) { st.error = 'Something went wrong booking. Please try again, or text KJ.'; return render(); }
+    st.picks = st.picks.filter(p => !failed.includes(p));
+    return retakeTime(failed.length === 1 ? 'Sorry, that time was just taken. Please pick another.' : 'Sorry, those times were just taken. Please pick others.');
+  }
+  st.booked = booked; st.failed = failed; st.lastMethod = st.method; st.picks = []; st.lastPick = null;
+  await refreshMine();
+  go('done');
 }
 
 async function doMove() {

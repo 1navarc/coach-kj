@@ -326,6 +326,11 @@ export function icsText({ title, date, time, minutes, location, description }) {
     'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${e('In 1 hour: ' + title)}`, 'TRIGGER:-PT1H', 'END:VALARM',
     'END:VEVENT', 'END:VCALENDAR'].filter(Boolean).join('\r\n');
 }
+// Several lessons in one calendar file (each keeps its own reminders).
+export function icsMany(list) {
+  const events = list.map(x => 'BEGIN:VEVENT' + icsText(x).split('BEGIN:VEVENT')[1].split('END:VCALENDAR')[0].replace(/\s+$/, ''));
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Coach KJ Tennis Pro//EN', ...events, 'END:VCALENDAR'].join('\r\n');
+}
 export function downloadFile(name, text, type) {
   const url = URL.createObjectURL(new Blob([text], { type }));
   const a = document.createElement('a');

@@ -109,6 +109,40 @@ button{font:inherit;color:inherit;cursor:pointer;-webkit-tap-highlight-color:tra
 .lstat.paid{color:var(--paid)}.lstat.owed{color:var(--owed)}.lstat.pkg{color:var(--gold-ink)}.lstat.bill{color:var(--blue)}
 .lrow .chev{color:var(--muted);flex:none;display:grid}
 .where{padding:4px 2px}
+/* Booking several lessons, and the monthly schedule. */
+.picklist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.picklist li{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line);font-size:15px;min-height:52px}
+.picklist li:first-child{border-top:0}
+.picklist .grow{min-width:0}
+.pp{font-size:14px;font-weight:700;white-space:nowrap;color:var(--ink)}
+.picklist li.off .grow,.picklist li.off .pp{color:#8A928C;font-weight:500}
+.picklist li.off .grow b{font-weight:600}
+.picklist li.done .lstat{display:inline-flex;align-items:center;gap:4px}
+.picklist li.done .lstat svg{width:14px;height:14px}
+.pm{width:40px;height:40px;flex:none;border-radius:20px;border:1.5px solid var(--field);background:#fff;font-size:22px;font-weight:600;line-height:1;color:var(--ink);display:grid;place-items:center;padding:0}
+.pm.plus{border-color:var(--ball);color:var(--gold-ink)}
+.addone{align-self:flex-start;display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:0 14px;border-radius:20px;border:1.5px dashed var(--field);background:#fff;font-size:14px;font-weight:600;color:var(--blue);margin-top:6px}
+.addone svg{width:16px;height:16px}
+.kv.total{align-items:baseline}
+.kv.total>span:first-child{color:var(--ink);font-weight:700;font-size:16px}
+.kv.total>span:last-child{font-size:22px;font-weight:700}
+.plan .seg.two{max-width:none}
+.plan .btn{margin-top:4px}
+.checkline{display:flex;align-items:center;gap:12px;width:100%;border:0;background:none;padding:0;text-align:left;font-size:15px;min-height:32px}
+.checkline .box{width:24px;height:24px;flex:none;border-radius:7px;border:2px solid var(--navy);background:var(--navy);color:#fff;display:grid;place-items:center}
+.checkline .box svg{width:16px;height:16px}
+.checkline[aria-checked=false] .box{background:#fff;border-color:#8E978F}
+.checkline[aria-checked=false] .grow{color:#8A928C;text-decoration:line-through}
+.pickbar{position:sticky;bottom:0;z-index:4;margin:0 -16px -28px;padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid var(--line);box-shadow:0 -6px 18px rgba(15,42,34,.08);display:flex;align-items:center;gap:12px}
+.pickbar .grow{display:flex;flex-direction:column;line-height:1.2}
+.pickbar .grow b{font-size:15px}
+.pickbar .grow span{font-size:20px;font-weight:700}
+.pickbar .btn{width:auto;flex:none;min-height:48px}
+.day button.picked{box-shadow:inset 0 0 0 2.5px var(--ball)}
+.day button.picked .dot{background:var(--navy)}
+.day button.picked[aria-pressed=true] .dot{background:var(--ball)}
+.legend .ring{display:inline-block;width:12px;height:12px;border-radius:6px;box-shadow:inset 0 0 0 2px var(--ball);vertical-align:-1px;margin-right:4px}
+.wkrow{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) auto;gap:8px;align-items:end}
 .calbtn{align-self:flex-start;padding:2px 0;font-size:14px;display:inline-flex;align-items:center;gap:6px}
 .calbtn svg{width:16px;height:16px}
 .item.pkg{border-color:#E2D3B1;background:#FBF7EE}
@@ -246,6 +280,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
   .page-cust .bar:not(:has(.iconbtn)){display:none}
   .page-cust .demo{position:sticky;top:0;z-index:6}
   .page-cust .slots.q{grid-template-columns:repeat(6,minmax(0,1fr))}
+  .page-cust .pickbar{margin:0 -48px -56px;padding:14px 48px}
 
   /* Coach backend: top bar, sidebar menu, wide content. */
   .page-coach{max-width:none;margin:0;padding-left:232px;padding-top:68px}

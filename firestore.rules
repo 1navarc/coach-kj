@@ -110,7 +110,7 @@ service cloud.firestore {
     match /links/{token} {
       allow get: if true;
       allow list, create, delete: if isCoach();
-      allow update: if isCoach() || creditChange(token);
+      allow update: if isCoach() || creditChange(token) || weeklyChange();
 
       // The customer's own copy of their lessons, kept in step with bookings/{id}.
       match /lessons/{bid} {
@@ -118,6 +118,20 @@ service cloud.firestore {
         allow create, update: if isCoach() || mirrorMatches(token, bid, request.resource.data);
         allow delete: if isCoach() || !existsAfter(bookingPath(bid));
       }
+    }
+
+    // A customer saves their monthly schedule: up to 3 weekly lessons (day 0-6 and a start time), and nothing else.
+    function weeklyChange() {
+      let w = request.resource.data.get('weekly', []);
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['weekly'])
+        && w is list && w.size() <= 3
+        && (w.size() < 1 || weeklyOk(w[0]))
+        && (w.size() < 2 || weeklyOk(w[1]))
+        && (w.size() < 3 || weeklyOk(w[2]));
+    }
+    function weeklyOk(x) {
+      return x is map && x.keys().hasOnly(['dow', 'time']) && x.keys().hasAll(['dow', 'time'])
+        && x.dow is int && x.dow >= 0 && x.dow <= 6 && okTime(x.time);
     }
 
     // A customer uses one package lesson (new package booking) or gets one back (cancelled package booking).

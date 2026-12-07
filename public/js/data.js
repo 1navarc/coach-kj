@@ -93,6 +93,8 @@ async function fireApi() {
       const s = await getDoc(doc(db, 'links', token));
       return s.exists() ? s.data() : null;
     },
+    // The customer's usual weekly lessons (up to 3 day + start time pairs), used to fill in each month.
+    async setWeekly(token, weekly) { await fs.updateDoc(doc(db, 'links', token), { weekly }); },
     async getMyLessons(token) {
       if (!TOKEN_RE.test(token || '')) return [];
       return rows(await getDocs(collection(db, 'links', token, 'lessons')));
@@ -336,7 +338,7 @@ async function fireApi() {
 
 // ---------- Demo store (this browser only) ----------
 function demoApi() {
-  const KEY = 'coachkj-demo-v6';
+  const KEY = 'coachkj-demo-v7';
   let mem = null;
   const load = () => {
     if (mem) return mem;
@@ -372,6 +374,7 @@ function demoApi() {
     watchSettings(cb) { return listen(() => cb(withDefaults(load().settings.main))); },
     async saveSettings(data, ev) { const st = fresh(); st.settings.main = { ...st.settings.main, ...data }; log(st, { by: 'coach', ...(ev || { type: 'settings_saved' }) }); notify(); },
     async getLink(token) { return fresh().links[token] || null; },
+    async setWeekly(token, weekly) { const st = fresh(); if (!st.links[token]) throw denied(); st.links[token].weekly = weekly; notify(); },
     async getMyLessons(token) { return Object.entries(load().lessons[token] || {}).map(([id, v]) => ({ id, ...v })); },
     async getMyHistory(token) { return list('history').filter(e => e.token === token && CUSTOMER_EVENTS.includes(e.type)); },
     async getSlots(from, to) { return list('slots').filter(inRange(from, to)); },
@@ -548,6 +551,7 @@ function seed() {
     const id = 'c' + i;
     st.customers[id] = { name, phone: `(808) 555-01${10 + i}`, lessonTypeId: type, rate, token };
     st.links[token] = { customerId: id, firstName: firstName(name), lessonTypeId: type, rate, credits };
+    if (token === 'demo-maya-0001') st.links[token].weekly = [{ dow: 2, time: '16:00' }];
     log({ type: 'customer_added', by: 'coach', customerId: id, name, token, rate }, 200 - i);
   });
   const today = todayStr(), ws = weekStart(today);
