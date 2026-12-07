@@ -1,7 +1,7 @@
 // Customer booking flow for a personal link: /c/<token>
 import { getApi, isDemo } from './data.js';
 import {
-  esc, heroHTML, barHTML, coachCardHTML, ICON, lessonById, todayStr, nowHM, addDays, dowOf, monthStart, addMonths, daysInMonth,
+  esc, heroHTML, barHTML, ICON, parseDate, lessonById, todayStr, nowHM, addDays, dowOf, monthStart, addMonths, daysInMonth,
   fmtDate, fmtTime, endTime, slotKey, money, smsHref, venmoHref, venmoHandle, icsText, downloadFile, hoursUntil,
   fmtStamp, eventText, withBalances, blockTimes, REASONS, monthRange, monthBill, billLines,
   priceFor, policyOf, policyFor, weatherText, feePctAt, freeUntil, policyText, chargeOf, demoBanner
@@ -10,7 +10,7 @@ import {
 const app = document.getElementById('app');
 const token = decodeURIComponent((location.pathname.match(/\/c\/([^/?#]+)/) || [])[1] || new URLSearchParams(location.search).get('t') || '');
 const st = {
-  step: 'loading', settings: null, link: null, lesson: null, lessons: [], history: [], showAll: false, month: null, date: null, time: null, method: 'bill', cancelReason: '', cancelNote: '', billMonth: null,
+  step: 'loading', settings: null, link: null, lesson: null, lessons: [], history: [], showAll: false, month: null, date: null, time: null, method: 'bill', cancelReason: '', cancelNote: '', billMonth: null, viewing: null,
   taken: new Set(), owners: {}, busy: false, error: '', flash: '', moving: null, cancelling: null, lastMethod: null
 };
 let api;
@@ -44,7 +44,7 @@ async function refreshMine() {
 }
 
 // "Your bill": one month's lessons, cancellations and credit, with one Venmo payment for the total.
-function billCard() {
+function billCard(force) {
   const today = todayStr();
   if (!st.billMonth) {
     // Start on the earliest month that still has something due, else this month.
@@ -55,7 +55,7 @@ function billCard() {
   const inMonth = x => x.date >= from && x.date <= to;
   const bill = monthBill(st.lessons.filter(inMonth), oldCancels().filter(inMonth), st.link.moneyCredit);
   const label = fmtDate(st.billMonth, 'month');
-  if (!bill.items.length && !bill.cancels.length && st.billMonth === monthRange(today)[0] && !bill.credit) return '';
+  if (!force && !bill.items.length && !bill.cancels.length && st.billMonth === monthRange(today)[0] && !bill.credit) return '';
   const lines = billLines(bill).map(t => `<li>${esc(t)}</li>`).join('');
   const s = st.settings, handle = venmoHandle(s.venmoHandle);
   const pay = bill.due && handle ? `<a class="btn btn-blue" href="${esc(venmoHref(s.venmoHandle, bill.due, `Coach KJ – ${label} lessons`))}">Pay ${esc(money(bill.due))} in Venmo</a>
@@ -75,8 +75,8 @@ function billCard() {
 }
 
 // "Your account": every credit, debit and payment on this link, newest first, with date and time.
-function accountCard() {
-  if (!st.history.length && !credits()) return '';
+function accountCard(force) {
+  if (!force && !st.history.length && !credits()) return '';
   const rows = withBalances(st.history, credits());
   const shown = st.showAll ? rows : rows.slice(0, 6);
   const line = e => {
@@ -149,53 +149,137 @@ function textKJ(label = 'Questions? Text KJ', cls = 'btn btn-light', body = 'Hi 
   const p = st.settings && st.settings.coachPhone;
   return p ? `<a class="${cls}" href="${esc(smsHref(p, body))}">${ICON.msg}${esc(label)}</a>` : '';
 }
-function lessonTag(l) {
-  if (l.status === 'paid') return `<span class="tag tag-paid">${ICON.check}${l.paidMethod === 'package' ? 'Prepaid · package' : 'Paid'}</span>`;
-  const t = l.method === 'cash' ? 'Cash at lesson' : l.method === 'check' ? 'Check at lesson' : l.method === 'bill' ? 'On monthly bill' : 'Venmo due';
-  return `<span class="tag tag-owed">${ICON.clock}${t}</span>`;
+const isPkgLesson = l => l.method === 'package' || l.paidMethod === 'package';
+// "4:00–5:00 PM", or "11:30 AM–12:30 PM" when it crosses noon.
+function timeRange(l) {
+  const a = fmtTime(l.time), b = fmtTime(endTime(l.time, l.minutes));
+  return a.slice(-2) === b.slice(-2) ? `${a.slice(0, -3)}–${b}` : `${a}–${b}`;
 }
-function lessonRow(l) {
+function dayWord(ds) { const t = todayStr(); return ds === t ? 'Today' : ds === addDays(t, 1) ? 'Tomorrow' : ''; }
+// How a lesson is being paid, as [style, words].
+function lessonStatus(l) {
+  if (isPkgLesson(l)) return ['pkg', 'Package lesson'];
+  if (l.status === 'paid') return ['paid', `Paid · ${money(l.rate)}`];
+  const how = l.method === 'cash' ? 'Cash at lesson' : l.method === 'check' ? 'Check at lesson' : l.method === 'venmo' ? 'Venmo due' : 'On your monthly bill';
+  return [l.method === 'venmo' ? 'owed' : 'bill', `${how} · ${money(l.rate)}`];
+}
+
+// Their balance right now: lessons through today, late-cancel fees, and lessons they chose to Venmo up front,
+// less any account credit. Upcoming lessons on the monthly bill are listed separately, not counted yet.
+function balanceNow() {
+  const today = todayStr();
+  const counted = st.lessons.filter(l => l.date <= today || l.cancelled || l.method === 'venmo');
+  const bill = monthBill(counted, [], st.link.moneyCredit);
+  const ahead = upcoming().filter(l => l.date > today && l.method !== 'venmo' && !isPkgLesson(l) && l.status !== 'paid');
+  return { due: bill.due, creditLeft: Math.max(0, bill.credit - bill.unpaid), aheadCount: ahead.length, aheadSum: ahead.reduce((t, l) => t + (Number(l.rate) || 0), 0) };
+}
+
+function balanceHTML() {
+  const b = balanceNow(), c = credits(), handle = st.settings.venmoHandle;
+  const big = b.due ? money(b.due) : b.creditLeft ? money(b.creditLeft) : '$0';
+  const note = b.due ? 'Due now' : b.creditLeft ? 'Credit on your account' : 'All paid up. Thank you!';
+  const pay = b.due && handle ? `<a class="btn btn-ball" href="${esc(venmoHref(handle, b.due, `Coach KJ – lessons through ${fmtDate(todayStr(), 'md')}`))}">Pay ${esc(money(b.due))} in Venmo</a>
+    <p class="small muted">Or pay cash or check. KJ marks it paid when it arrives.</p>` : '';
+  return `<section class="card dark balance" aria-labelledby="bal-h">
+    <h2 class="label" id="bal-h">Your balance</h2>
+    <p class="bal-amt">${esc(big)}</p>
+    <p class="bal-note">${esc(note)}</p>
+    ${c || b.aheadCount ? `<div class="bal-rows">
+      ${c ? `<div class="kv"><span>Package lessons left</span><span>${c}</span></div>` : ''}
+      ${b.aheadCount ? `<div class="kv"><span>Not counted yet: ${esc(plural(b.aheadCount, 'upcoming lesson'))}</span><span>${esc(money(b.aheadSum))}</span></div>` : ''}
+    </div>` : ''}
+    ${pay}
+    <button class="link-btn bal-link" data-act="bill">See my bill</button>
+  </section>`;
+}
+
+function lessonListHTML(list) {
+  const today = todayStr();
+  let lastMonth = '';
+  const rows = list.map(l => {
+    const d = parseDate(l.date), part = o => d.toLocaleDateString('en-US', { timeZone: 'UTC', ...o });
+    const month = fmtDate(l.date, 'month');
+    const head = list.length > 1 && month !== lastMonth && (lastMonth || l.date.slice(0, 7) !== today.slice(0, 7)) ? `<li class="lmonth">${esc(month.split(' ')[0])}</li>` : '';
+    lastMonth = month;
+    const [cls, words] = lessonStatus(l), word = dayWord(l.date);
+    return `${head}<li><button class="lrow" data-act="open" data-id="${esc(l.id)}" aria-label="${esc(`${fmtDate(l.date, 'long')}, ${timeRange(l)}. ${words}. Open to move or cancel.`)}">
+      <span class="dtile${l.date === today ? ' today' : ''}" aria-hidden="true"><small>${esc(part({ month: 'short' }))}</small><b>${esc(part({ day: 'numeric' }))}</b><small>${esc(part({ weekday: 'short' }))}</small></span>
+      <span class="grow" aria-hidden="true">${word ? `<span class="lday">${word}</span>` : ''}<span class="lt">${esc(timeRange(l))}</span>
+        <span class="small muted">${esc(l.lessonName)} · ${esc(l.minutes)} min</span>
+        <span class="lstat ${cls}">${esc(words)}</span></span>
+      <span class="chev" aria-hidden="true">${ICON.next}</span></button></li>`;
+  }).join('');
+  return `<ul class="llist">${rows}</ul>`;
+}
+
+// What they can do with one lesson: pay, move, cancel, add to calendar.
+function lessonActions(l) {
   const left = hoursUntil(l.date, l.time), pct = feeNow(l);
-  const canCancel = left > 0 && (l.status !== 'paid' || l.paidMethod === 'package');
-  const cancelBtn = canCancel ? `<button class="btn btn-line btn-sm" data-act="cancel" data-id="${esc(l.id)}">${pct ? `Cancel (${pct}% fee)` : 'Cancel'}</button>`
-    : (textKJ('Text KJ to cancel', 'btn btn-line btn-sm', `Hi KJ, I need to cancel my ${fmtDate(l.date, 'md')} lesson.`) || '<span class="small muted" style="align-self:center">Paid · text KJ to cancel</span>');
-  let actions;
-  if (left <= 0) actions = '';
-  else if (!pct) actions = `<div class="grid2"><button class="btn btn-line btn-sm" data-act="move" data-id="${esc(l.id)}">Move</button>${cancelBtn}</div>`;
-  else actions = `<div class="grid2">${textKJ('Text KJ to move', 'btn btn-line btn-sm', `Hi KJ, can I move my ${fmtDate(l.date, 'md')} lesson?`) || '<span></span>'}${cancelBtn}</div>
+  if (left <= 0) return '';
+  const canCancel = l.status !== 'paid' || isPkgLesson(l);
+  const cancelBtn = canCancel ? `<button class="btn btn-line" data-act="cancel" data-id="${esc(l.id)}">${pct ? `Cancel (${pct}% fee)` : 'Cancel'}</button>`
+    : (textKJ('Text KJ to cancel', 'btn btn-line', `Hi KJ, I need to cancel my ${fmtDate(l.date, 'md')} lesson.`) || '<p class="small muted">It’s paid, so text KJ to cancel.</p>');
+  if (!pct) return `<div class="grid2"><button class="btn btn-line" data-act="move" data-id="${esc(l.id)}">Move</button>${cancelBtn}</div>`;
+  return `<div class="grid2">${textKJ('Text KJ to move', 'btn btn-line', `Hi KJ, can I move my ${fmtDate(l.date, 'md')} lesson?`) || '<span></span>'}${cancelBtn}</div>
     <p class="small muted">Moving online is free only up to ${freeUntil(policy())} hours before.</p>`;
-  const pay = l.status !== 'paid' && l.method === 'venmo' && st.settings.venmoHandle
-    ? `<a class="btn btn-blue btn-sm" href="${esc(venmoHref(st.settings.venmoHandle, l.rate, `Coach KJ – ${l.lessonName} ${fmtDate(l.date, 'md')} ${fmtTime(l.time)}`))}">Pay ${esc(money(l.rate))} in Venmo</a>` : '';
-  return `<div class="lesson"><div class="item-top"><div class="stack-sm"><b>${esc(fmtDate(l.date))} · ${esc(fmtTime(l.time))}–${esc(fmtTime(endTime(l.time, l.minutes)))}</b>
-    <span class="small muted">${esc(l.lessonName)} · ${esc(l.minutes)} min</span></div>${lessonTag(l)}</div>${pay}${actions}
-    <button class="link-btn calbtn" data-act="icsLesson" data-id="${esc(l.id)}">${ICON.cal}Add to my calendar (with reminders)</button></div>`;
 }
 
 // ---------- screens ----------
 function homeScreen() {
-  const s = st.settings, list = upcoming(), c = credits();
-  return `${heroHTML('Tennis lessons · All levels')}
+  const s = st.settings, list = upcoming();
+  return `${heroHTML('', { slim: true })}
 <main class="main">
   ${st.flash ? `<p class="notice" role="status">${ICON.check}${esc(st.flash)}</p>` : ''}
-  <section class="card">
-    <h2 class="h2">Hi ${esc(st.link.firstName)}, book your next lesson</h2>
-    <p class="muted">This link is just for you, with your rate built in. Pick a time, pay, and you're on the court.</p>
-    <div class="row" style="flex-wrap:wrap;gap:8px"><span class="tag tag-info">${esc(st.lesson.name)} · ${esc(st.lesson.minutes)} min</span>
-      ${c ? `<span class="tag tag-gold">${esc(plural(c, 'package lesson'))} left</span>` : ''}</div>
-    <button class="btn btn-ball" data-act="start">Book a lesson ${ICON.arrow}</button>
+  <h1 class="title">Hi ${esc(st.link.firstName)}</h1>
+  ${balanceHTML()}
+  <section class="card" aria-labelledby="lessons-h" style="gap:4px">
+    <div class="row between"><h2 class="h3" id="lessons-h">Your lessons</h2>${list.length ? `<span class="small muted">${esc(plural(list.length, 'lesson'))} booked</span>` : ''}</div>
+    ${list.length ? lessonListHTML(list) : '<p class="muted" style="padding:8px 0">No lessons booked yet.</p>'}
+    ${list.length ? '<p class="small muted" style="padding-top:6px">Tap a lesson to move it, cancel it, or add it to your calendar.</p>' : ''}
   </section>
-  ${list.length ? `<section class="card"><h2 class="h3">Your lessons</h2>${list.map(lessonRow).join('<div class="divider"></div>')}
-    <p class="small muted">${esc(policyText(policy()))} ${esc(weatherText(st.settings))}</p></section>` : ''}
-  ${billCard()}
-  ${accountCard()}
-  ${coachCardHTML(s)}
-  ${s.location || s.hoursText || s.coachPhone ? `<section class="card dark">
-    ${s.location || s.hoursText ? `<div class="row" style="align-items:flex-start"><span style="color:var(--ball)">${ICON.pin}</span>
-      <div class="stack-sm">${s.location ? `<p style="font-weight:600">${esc(s.location)}</p>` : ''}${s.hoursText ? `<p class="muted small">${esc(s.hoursText)}</p>` : ''}</div></div>` : ''}
-    ${textKJ()}
-  </section>` : ''}
-  <p class="center small muted">Pay by Venmo, cash or check</p>
+  <button class="btn btn-ball" data-act="start">Book a lesson ${ICON.arrow}</button>
+  ${textKJ() ? `<div class="grid2">
+    <button class="btn btn-line btn-sm" data-act="history">${ICON.bill}Account history</button>
+    ${textKJ('Text KJ', 'btn btn-line btn-sm')}
+  </div>` : `<button class="btn btn-line btn-sm" data-act="history">${ICON.bill}Account history</button>`}
+  ${s.location || s.hoursText ? `<div class="row where" style="align-items:flex-start"><span style="color:var(--gold-ink)">${ICON.pin}</span>
+    <div class="stack-sm">${s.location ? `<p style="font-weight:600">${esc(s.location)}</p>` : ''}${s.hoursText ? `<p class="muted small">${esc(s.hoursText)}</p>` : ''}</div></div>` : ''}
 </main>`;
+}
+
+function lessonScreen() {
+  const l = st.lessons.find(x => x.id === st.viewing), s = st.settings;
+  const [cls, words] = lessonStatus(l), word = dayWord(l.date);
+  const pay = l.status !== 'paid' && l.method === 'venmo' && s.venmoHandle
+    ? `<a class="btn btn-blue" href="${esc(venmoHref(s.venmoHandle, l.rate, `Coach KJ – ${l.lessonName} ${fmtDate(l.date, 'md')} ${fmtTime(l.time)}`))}">Pay ${esc(money(l.rate))} in Venmo</a>` : '';
+  return `${barHTML({ back: { act: 'home', label: 'Back to my lessons' } })}
+<main class="main">
+  <div class="stack-sm"><p class="label">${word ? `${word}’s lesson` : 'Your lesson'}</p><h1 class="title">${esc(fmtDate(l.date, 'long'))}</h1>
+    <p class="lt-big">${esc(timeRange(l))}</p></div>
+  <section class="card" style="gap:10px">
+    <div class="kv"><span>Lesson</span><span>${esc(l.lessonName)} · ${esc(l.minutes)} min</span></div>
+    ${s.location ? `<div class="kv"><span>Where</span><span>${esc(s.location)}</span></div>` : ''}
+    <div class="kv"><span>Payment</span><span class="lstat ${cls}">${esc(words)}</span></div>
+  </section>
+  ${pay}
+  ${lessonActions(l)}
+  <button class="btn btn-line" data-act="icsLesson" data-id="${esc(l.id)}">${ICON.cal}Add to my calendar</button>
+  <p class="small muted center" style="margin-top:-8px">Your phone will remind you the day before and 1 hour before.</p>
+  <p class="small muted">${esc(policyText(policy()))} ${esc(weatherText(s))}</p>
+</main>`;
+}
+
+function billScreen() {
+  return `${barHTML({ back: { act: 'home', label: 'Back' } })}
+<main class="main">
+  ${billCard(true)}
+  <button class="btn btn-line" data-act="history">${ICON.bill}Every payment and credit</button>
+</main>`;
+}
+
+function historyScreen() {
+  return `${barHTML({ back: { act: 'home', label: 'Back' } })}
+<main class="main">${accountCard(true)}</main>`;
 }
 
 function pickScreen() {
@@ -324,7 +408,7 @@ function moveConfirmScreen() {
 
 function cancelConfirmScreen() {
   const l = st.cancelling;
-  return `${barHTML({ back: { act: 'home', label: 'Back' } })}
+  return `${barHTML({ back: { act: 'open', id: l.id, label: 'Back to this lesson' } })}
 <main class="main">
   <div class="stack-sm"><p class="label">Cancel a lesson</p><h1 class="title">Cancel this lesson?</h1></div>
   ${st.error ? `<p class="error" role="alert">${esc(st.error)}</p>` : ''}
@@ -339,7 +423,7 @@ function cancelConfirmScreen() {
     <div class="chips" role="group" aria-label="Reason for cancelling">${REASONS.map(([k, r]) => `<button class="chip" aria-pressed="${st.cancelReason === k}" data-act="reason" data-r="${k}">${esc(r)}</button>`).join('')}</div>
     ${st.cancelReason === 'other' ? `<div class="field"><label for="cancel-note">What's up? (optional)</label><input id="cancel-note" maxlength="100" autocomplete="off" value="${esc(st.cancelNote)}"></div>` : ''}</section>
   <button class="btn btn-red" data-act="doCancel" ${st.busy || !st.cancelReason ? 'disabled' : ''}>${st.busy ? 'Cancelling…' : st.cancelReason ? 'Yes, cancel it' : 'Pick a reason to cancel'}</button>
-  <button class="link-btn" data-act="home">Keep my lesson</button>
+  <button class="link-btn" data-act="open" data-id="${esc(l.id)}">Keep my lesson</button>
 </main>`;
 }
 
@@ -379,6 +463,9 @@ function render() {
   let html;
   switch (st.step) {
     case 'home': html = homeScreen(); break;
+    case 'lesson': html = st.lessons.some(l => l.id === st.viewing) ? lessonScreen() : homeScreen(); break;
+    case 'bill': html = billScreen(); break;
+    case 'history': html = historyScreen(); break;
     case 'pick': html = pickScreen(); break;
     case 'pay': html = payScreen(); break;
     case 'moveConfirm': html = moveConfirmScreen(); break;
@@ -405,6 +492,8 @@ app.addEventListener('click', async e => {
   const lesson = el.dataset.id ? st.lessons.find(l => l.id === el.dataset.id) : null;
   if (act === 'start') { st.moving = null; st.flash = ''; startPicking(); }
   else if (act === 'home') { e.preventDefault(); st.moving = null; st.cancelling = null; go('home'); }
+  else if (act === 'open' && lesson) { e.preventDefault(); st.moving = null; st.cancelling = null; st.viewing = lesson.id; go('lesson'); }
+  else if (act === 'bill' || act === 'history') { st.showAll = false; go(act); }
   else if (act === 'pick') { e.preventDefault(); go('pick'); }
   else if (act === 'day') { st.date = el.dataset.d; st.time = null; render(); }
   else if (act === 'time') { st.time = el.dataset.t; render(); }

@@ -388,11 +388,11 @@ export function heroSVG() {
 
 const IMG = '/img/';
 
-export function heroHTML(kicker) {
-  return `<header class="hero hero-photo">
+export function heroHTML(kicker, { slim } = {}) {
+  return `<header class="hero hero-photo${slim ? ' hero-slim' : ''}">
 <img src="${IMG}hero.jpg" width="900" height="1200" alt="Coach KJ on the court with his racket and a cart of tennis balls" fetchpriority="high">
 <div class="hero-shade" aria-hidden="true"></div>
-<div class="hero-text"><p class="hero-kicker">${esc(kicker)}</p><h1>COACH KJ</h1><p class="hero-sub">TENNIS PRO</p></div></header>`;
+<div class="hero-text">${kicker ? `<p class="hero-kicker">${esc(kicker)}</p>` : ''}<${slim ? 'p' : 'h1'} class="hero-name">COACH KJ</${slim ? 'p' : 'h1'}><p class="hero-sub">TENNIS PRO</p></div></header>`;
 }
 
 export function coachCardHTML(settings, extra = '') {
@@ -403,7 +403,7 @@ ${settings.bio ? `<p class="muted">${esc(settings.bio)}</p>` : ''}${extra}</sect
 }
 
 export function barHTML({ back, sub } = {}) {
-  return `<header class="bar">${back ? `<a class="iconbtn" href="${esc(back.href || '#')}" ${back.act ? `data-act="${esc(back.act)}"` : ''} aria-label="${esc(back.label || 'Back')}">${ICON.back}</a>` : ''}
+  return `<header class="bar">${back ? `<a class="iconbtn" href="${esc(back.href || '#')}" ${back.act ? `data-act="${esc(back.act)}"` : ''} ${back.id ? `data-id="${esc(back.id)}"` : ''} aria-label="${esc(back.label || 'Back')}">${ICON.back}</a>` : ''}
 <img class="bar-avatar" src="${IMG}kj.jpg" width="40" height="40" alt="">
 <div class="logo"><b>COACH KJ</b><small>${esc(sub || 'Tennis Pro')}</small></div></header>`;
 }

@@ -17,7 +17,12 @@ button{font:inherit;color:inherit;cursor:pointer;-webkit-tap-highlight-color:tra
 .hero-shade{position:absolute;inset:0;background:linear-gradient(180deg,rgba(15,42,34,0) 36%,rgba(15,42,34,.55) 58%,rgba(15,42,34,.93) 80%,#0F2A22 100%)}
 .hero-text{position:absolute;left:24px;right:24px;bottom:26px;display:flex;flex-direction:column;gap:6px;text-shadow:0 2px 14px rgba(8,22,18,.5)}
 .hero-kicker{font-size:12px;font-weight:600;letter-spacing:.24em;text-transform:uppercase;color:var(--ball)}
-.hero h1{font-family:var(--serif);font-weight:700;font-size:clamp(58px,17vw,78px);line-height:.95;letter-spacing:.03em}
+.hero-name{margin:0;font-family:var(--serif);font-weight:700;font-size:clamp(58px,17vw,78px);line-height:.95;letter-spacing:.03em}
+.hero-slim{height:clamp(170px,46vw,220px)}
+.hero-slim img{object-position:50% 18%}
+.hero-slim .hero-shade{background:linear-gradient(180deg,rgba(15,42,34,.05) 10%,rgba(15,42,34,.55) 55%,rgba(15,42,34,.95) 100%)}
+.hero-slim .hero-text{bottom:16px}
+.hero-slim .hero-name{font-size:clamp(46px,13vw,60px)}
 .hero-sub{display:flex;align-items:center;gap:12px;font-size:13px;font-weight:600;letter-spacing:.46em;text-transform:uppercase;color:var(--ball)}
 .hero-sub::before{content:"";width:28px;height:1px;background:var(--ball)}
 
@@ -78,6 +83,32 @@ button{font:inherit;color:inherit;cursor:pointer;-webkit-tap-highlight-color:tra
 .notice{display:flex;align-items:center;gap:8px;background:var(--paid-bg);color:var(--paid);border-radius:12px;padding:12px 14px;font-size:14px;font-weight:600}
 .notice svg{width:18px;height:18px;flex:none}
 .lesson{display:flex;flex-direction:column;gap:10px}
+.balance{gap:4px;padding:20px}
+.balance .label{color:var(--ball)}
+.bal-amt{font-size:48px;font-weight:700;line-height:1.05;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-top:4px}
+.bal-note{font-size:16px;font-weight:600;color:#E3EAE5}
+.bal-rows{display:flex;flex-direction:column;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid rgba(255,255,255,.16)}
+.balance .kv>span:first-child{color:#C9D6CE;flex:1}
+.balance .btn{margin-top:14px}
+.balance .small.muted{margin-top:6px}
+.bal-link{color:#fff;align-self:flex-start;padding:10px 0 0}
+.llist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.llist li+li{border-top:1px solid var(--line)}
+.llist li.lmonth{border-top:0;padding:14px 0 2px;font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--gold-ink)}
+.llist li.lmonth+li{border-top:0}
+.lrow{display:flex;align-items:center;gap:14px;width:100%;padding:14px 0;border:0;background:none;text-align:left}
+.dtile{width:58px;flex:none;border-radius:12px;background:var(--chip);color:var(--navy);display:flex;flex-direction:column;align-items:center;padding:7px 0 6px;line-height:1.15}
+.dtile small{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
+.dtile b{font-size:24px;font-weight:700;line-height:1.1}
+.dtile.today{background:var(--ball)}
+.lrow .grow{display:flex;flex-direction:column;gap:2px}
+.lrow .lt,.lt-big{font-size:18px;font-weight:700;color:var(--ink)}
+.lt-big{font-size:22px}
+.lday{font-size:12px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--gold-ink)}
+.lstat{font-size:13px;font-weight:700}
+.lstat.paid{color:var(--paid)}.lstat.owed{color:var(--owed)}.lstat.pkg{color:var(--gold-ink)}.lstat.bill{color:var(--blue)}
+.lrow .chev{color:var(--muted);flex:none;display:grid}
+.where{padding:4px 2px}
 .calbtn{align-self:flex-start;padding:2px 0;font-size:14px;display:inline-flex;align-items:center;gap:6px}
 .calbtn svg{width:16px;height:16px}
 .item.pkg{border-color:#E2D3B1;background:#FBF7EE}
