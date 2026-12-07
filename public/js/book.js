@@ -16,6 +16,8 @@ const st = {
 let api;
 
 init();
+// A phone's Back button can show this page as it was left (old skips, old lessons). Load it fresh instead.
+window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
 
 async function init() {
   try {
