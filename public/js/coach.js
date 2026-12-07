@@ -604,6 +604,7 @@ function tabsHTML() {
 }
 function gate(title, body, button) {
   return `${barHTML({ sub: 'Coach backend' })}<main class="main"><section class="card"><h1 class="h2">${title}</h1>${body}${button}</section>
+    ${isDemo ? '' : '<a class="btn btn-line" href="/test">Open the test drive (no sign-in)</a>'}
     <a class="link-btn center" href="/${DEMO_QS}">Go to the customer site</a></main>`;
 }
 function render() {

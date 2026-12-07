@@ -27,8 +27,13 @@ ${heroHTML('Tennis lessons · All levels')}
     <div class="row" style="align-items:flex-start"><span style="color:var(--ball)">${ICON.pin}</span>
       <div class="stack-sm">${s.location ? `<p style="font-weight:600">${esc(s.location)}</p>` : ''}${s.hoursText ? `<p class="muted small">${esc(s.hoursText)}</p>` : ''}</div></div>
   </section>` : ''}
+  ${isDemo ? '' : `<section class="card">
+    <h2 class="h2">Test drive</h2>
+    <p class="muted">Try every part of the site, including the booking page and the coach backend, with sample customers and lessons. Nothing you do there is real.</p>
+    <a class="btn btn-line" href="/test">${ICON.ball}Open the test drive</a>
+  </section>`}
 </main>
-<p class="foot">Pay by Venmo, cash or check · <a href="/coach${DEMO_QS}">Coach login</a></p>`;
+<p class="foot">Pay by Venmo, cash or check · <a href="/coach${DEMO_QS}">Coach login</a>${isDemo ? '' : ' · <a href="/test">Test drive</a>'}</p>`;
 }
 
 render(DEFAULT_SETTINGS);
