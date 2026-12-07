@@ -11,7 +11,7 @@ const app = document.getElementById('app');
 const token = decodeURIComponent((location.pathname.match(/\/c\/([^/?#]+)/) || [])[1] || new URLSearchParams(location.search).get('t') || '');
 const st = {
   step: 'loading', settings: null, link: null, lesson: null, lessons: [], history: [], showAll: false, month: null, date: null, time: null, method: 'bill', cancelReason: '', cancelNote: '', billMonth: null, viewing: null, picks: [], lastPick: null, booked: [], failed: [],
-  taken: new Set(), owners: {}, loaded: new Set(), planMonth: null, planSkip: new Set(), planLoading: false, weeklyDraft: [], progress: '', planError: false, busy: false, error: '', flash: '', moving: null, cancelling: null, lastMethod: null
+  taken: new Set(), owners: {}, loaded: new Set(), planMonth: null, planSkip: new Set(), planLoading: false, weeklyDraft: [], progress: '', planError: false, payBack: null, busy: false, error: '', flash: '', moving: null, cancelling: null, lastMethod: null
 };
 let api;
 
@@ -314,7 +314,7 @@ function planHTML() {
     return `<li class="off">${when}<span class="pp">Opens later</span></li>`;
   };
   const method = toBook.length && credits() >= toBook.length ? 'package' : venmoHandle(st.settings.venmoHandle) ? 'venmo' : 'bill';
-  const cta = st.busy ? `Booking… ${st.progress || ''}` : method === 'package' ? `Book with ${plural(toBook.length, 'package lesson')}`
+  const cta = method === 'package' ? `Book with ${plural(toBook.length, 'package lesson')}`
     : method === 'venmo' ? `Book & pay ${money(total)} in Venmo` : `Book ${plural(toBook.length, 'lesson')} · add to my bill`;
   return `<section class="card plan" aria-labelledby="plan-h">
     <div class="row between"><h2 class="h3" id="plan-h">Monthly schedule</h2><button class="link-btn" style="padding:4px 0" data-act="editWeekly">Change</button></div>
@@ -326,8 +326,8 @@ function planHTML() {
     ${loading ? '' : `<button class="addone" data-act="planAdd">${ICON.plus}Add a lesson</button>`}
     ${toBook.length ? `<div class="divider"></div>
       <div class="kv total"><span>${esc(mName)} · ${esc(plural(toBook.length, 'lesson'))}</span><span>${esc(money(total))}</span></div>
-      <button class="btn ${method === 'venmo' ? 'btn-blue' : 'btn-ball'}" data-act="planPay" ${st.busy ? 'disabled' : ''}>${esc(cta)}</button>
-      <button class="link-btn" style="padding:4px 0" data-act="planOther">Other ways to pay</button>`
+      <button class="btn ${method === 'venmo' ? 'btn-blue' : 'btn-ball'}" data-act="planPay">${esc(cta)} ${ICON.arrow}</button>
+      <p class="small muted center">Next you’ll check the lessons and how to pay. Nothing is booked until you confirm.</p>`
       : !loading && items.some(i => i.state === 'booked') ? `<p class="notice">${ICON.check}${esc(mName)} is booked.${m === cur ? ' Tap ' + esc(fmtDate(next, 'month').split(' ')[0]) + ' to plan ahead.' : ''}</p>` : ''}
   </section>`;
 }
@@ -536,9 +536,9 @@ function payScreen() {
     : st.method === 'venmo' ? `Next you’ll open Venmo with ${total} and the lesson dates filled in.`
     : st.method === 'bill' ? 'Nothing to pay today. KJ sends one bill for the month, and you can see it on your page.'
     : `Your spot${n === 1 ? ' is' : 's are'} held. Bring ${money(each)} to each lesson. KJ marks it paid when you hand it over.`;
-  return `${barHTML({ back: { act: 'pick', label: 'Back to times' } })}
+  return `${barHTML({ back: st.payBack === 'home' ? { act: 'home', label: 'Back to my page' } : { act: 'pick', label: 'Back to times' } })}
 <main class="main">
-  <div class="stack-sm"><p class="label">Step 2 of 2</p><h1 class="title">Review and pay</h1></div>
+  <div class="stack-sm"><p class="label">${st.payBack === 'home' ? `${esc(fmtDate(st.month || picks[0]?.date || todayStr(), 'month').split(' ')[0])} lessons` : 'Step 2 of 2'}</p><h1 class="title">Review and pay</h1></div>
   ${st.error ? `<p class="error" role="alert">${esc(st.error)}</p>` : ''}
   <section class="card" style="gap:6px" aria-labelledby="rev-h">
     <div class="row between"><h2 class="h3" id="rev-h">Your lessons</h2><span class="small muted">${esc(st.lesson.name)} · ${esc(st.lesson.minutes)} min</span></div>
@@ -546,7 +546,7 @@ function payScreen() {
         <span class="box" aria-hidden="true">${p.skip ? '' : ICON.check}</span>
         <span class="grow"><b>${esc(fmtDate(p.date))}</b> · ${esc(timeRange({ time: p.time, minutes: lessonMinutes() }))}</span>
         <span class="pp">${p.skip ? '–' : esc(money(each))}</span></button></li>`).join('')}</ul>
-    <button class="link-btn" style="align-self:flex-start;padding:8px 0" data-act="pick">${ICON.plus}Add more lessons</button>
+    <button class="addone" data-act="addMore">${ICON.plus}Add more lessons</button>
     <div class="divider"></div>
     <div class="kv total"><span>Total · ${esc(plural(n, 'lesson'))}</span><span>${esc(total)}</span></div>
     <p class="small muted" style="text-align:right">${esc(st.lesson.minutes)} min at ${esc(money(st.link.rate))}/hour = ${esc(money(each))} each</p>
@@ -708,15 +708,15 @@ app.addEventListener('click', async e => {
   // monthly schedule
   else if (act === 'planMonth') { st.planMonth = el.dataset.m; st.error = ''; render(); }
   else if (act === 'planSkip') { const k = el.dataset.k; if (st.planSkip.has(k)) st.planSkip.delete(k); else st.planSkip.add(k); render(); }
-  else if (act === 'planPay' || act === 'planOther' || act === 'planAdd') {
+  else if (act === 'planPay' || act === 'planAdd') {
     const items = planItems(st.planMonth).filter(i => i.state === 'book').map(({ date, time }) => ({ date, time }));
     st.moving = null; st.flash = ''; st.error = ''; st.picks = items; st.lastPick = null; st.method = null;
-    if (act === 'planAdd') return startPicking(st.planMonth);
+    if (act === 'planAdd') { st.payBack = null; return startPicking(st.planMonth); }
     if (!items.length) return;
-    st.method = defaultMethod();
-    if (act === 'planPay') return confirmBooking();
-    st.month = st.planMonth; st.date = items[0].date; go('pay');
+    // Review first: the lessons with checkboxes, the total and how to pay. Booking happens only on that screen.
+    st.method = defaultMethod(); st.month = st.planMonth; st.date = items[0].date; st.payBack = 'home'; go('pay');
   }
+  else if (act === 'addMore') { st.payBack = null; const f = chosen()[0] || st.picks[0]; startPicking(f ? monthStart(f.date) : undefined); }
   else if (act === 'editWeekly') { st.weeklyDraft = weekly().map(x => ({ ...x })); if (!st.weeklyDraft.length) st.weeklyDraft.push(newWeeklyRow()); go('schedule'); }
   else if (act === 'wkAdd') { if (st.weeklyDraft.length < 3) st.weeklyDraft.push(newWeeklyRow()); render(); }
   else if (act === 'wkRemove') { st.weeklyDraft.splice(Number(el.dataset.i), 1); render(); }
@@ -748,6 +748,7 @@ app.addEventListener('click', async e => {
   }
   else if (act === 'toPay') {
     if (!chosen().length) return;
+    st.payBack = null;
     if (!st.method || (st.method === 'package' && credits() < chosen().length)) st.method = defaultMethod();
     go('pay');
   }
