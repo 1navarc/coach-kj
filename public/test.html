@@ -93,7 +93,7 @@ main{padding:24px max(5vw,16px) 40px}
 document.getElementById('reset').addEventListener('click', () => {
   const note = document.getElementById('reset-note');
   try {
-    Object.keys(localStorage).filter(k => k.startsWith('coachkj-demo')).forEach(k => localStorage.removeItem(k));
+    Object.keys(localStorage).filter(k => k.startsWith('coachkj-demo') || (k.startsWith('kj-skips-') && k.endsWith('-demo'))).forEach(k => localStorage.removeItem(k));
     note.textContent = 'Done. The sample data is back to the start.';
   } catch (e) {
     note.textContent = 'This browser blocked it. Closing the tab clears the sample data too.';

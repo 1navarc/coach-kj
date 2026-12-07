@@ -26,6 +26,7 @@ async function init() {
     st.link = link;
     st.lesson = lessonById(settings, link.lessonTypeId);
     await refreshMine();
+    st.planSkip = loadSkips();
     st.step = 'home';
   } catch (e) {
     console.error(e);
@@ -288,6 +289,14 @@ function planItems(m) {
     return { ...p, state: 'book' };
   });
 }
+const SKIP_KEY = `kj-skips-${token}${isDemo ? '-demo' : ''}`;
+function loadSkips() {
+  try {
+    const today = todayStr();
+    return new Set((JSON.parse(localStorage.getItem(SKIP_KEY) || '[]') || []).filter(k => typeof k === 'string' && k.slice(0, 10) >= today));
+  } catch { return new Set(); }
+}
+function saveSkips() { try { localStorage.setItem(SKIP_KEY, JSON.stringify([...st.planSkip])); } catch { /* this browser won't keep it */ } }
 const planMonths = () => { const cur = monthStart(todayStr()); return [cur, addMonths(cur, 1)]; };
 
 function planHTML() {
@@ -365,7 +374,7 @@ async function saveWeekly(list) {
     const clean = list.map(x => ({ dow: Number(x.dow), time: x.time }));
     await api.setWeekly(token, clean);
     st.link.weekly = clean;
-    st.planMonth = null; st.planSkip = new Set();
+    st.planMonth = null; st.planSkip = new Set(); saveSkips();
     st.busy = false; st.flash = clean.length ? 'Saved. Your lessons fill in every month.' : 'Your monthly schedule is cleared.'; go('home');
   } catch (e) {
     console.error(e); st.busy = false; st.error = 'Couldn’t save your schedule. Please try again.'; render();
@@ -707,7 +716,7 @@ app.addEventListener('click', async e => {
   else if (act === 'bill' || act === 'history') { st.showAll = false; go(act); }
   // monthly schedule
   else if (act === 'planMonth') { st.planMonth = el.dataset.m; st.error = ''; render(); }
-  else if (act === 'planSkip') { const k = el.dataset.k; if (st.planSkip.has(k)) st.planSkip.delete(k); else st.planSkip.add(k); render(); }
+  else if (act === 'planSkip') { const k = el.dataset.k; if (st.planSkip.has(k)) st.planSkip.delete(k); else st.planSkip.add(k); saveSkips(); render(); }
   else if (act === 'planPay' || act === 'planAdd') {
     const items = planItems(st.planMonth).filter(i => i.state === 'book').map(({ date, time }) => ({ date, time }));
     st.moving = null; st.flash = ''; st.error = ''; st.picks = items; st.lastPick = null; st.method = null;
