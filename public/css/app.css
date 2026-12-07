@@ -288,3 +288,4 @@ label.chip:has(input:focus-visible){outline:3px solid var(--blue);outline-offset
   .stat:last-child{grid-column:auto}
   .page-coach .tabs button{font-size:15px}
 }
+.demo a{color:var(--navy);font-weight:700;text-decoration:underline}

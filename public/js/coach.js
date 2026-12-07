@@ -4,7 +4,7 @@ import {
   esc, barHTML, ICON, lessonById, todayStr, addDays, dowOf, weekStart, fmtDate, fmtTime, money, firstName, initials,
   smsHref, linkUrl, copyText, toast, venmoHandle, DOW, DOW_LONG, fmtStamp, eventText, withBalances, hoursUntil, blockTimes, endTime,
   REASONS, REASON_LABEL, categoryOf, reasonText, feePctOf, feeOf, noticeOf, fmtNotice, policyFor, weatherText, monthRange, monthStart, addMonths, monthBill, billLines, billText, venmoHref,
-  priceFor, policyOf, feePctAt, policyText, chargeOf, daysInMonth
+  priceFor, policyOf, feePctAt, policyText, chargeOf, daysInMonth, DEMO_QS, demoBanner
 } from './common.js';
 
 const app = document.getElementById('app');
@@ -604,12 +604,12 @@ function tabsHTML() {
 }
 function gate(title, body, button) {
   return `${barHTML({ sub: 'Coach backend' })}<main class="main"><section class="card"><h1 class="h2">${title}</h1>${body}${button}</section>
-    <a class="link-btn center" href="/">Go to the customer site</a></main>`;
+    <a class="link-btn center" href="/${DEMO_QS}">Go to the customer site</a></main>`;
 }
 function render() {
   const a = document.activeElement;
   const focusId = a && a.id, selStart = a && a.selectionStart;
-  let html = isDemo ? '<p class="demo">Demo mode — data is only saved in this browser</p>' : '';
+  let html = isDemo ? demoBanner('Practice mode — sample data, saved only in this browser') : '';
   if (st.phase === 'loading') html += '<p class="loading">Loading…</p>';
   else if (st.phase === 'signin') html += gate('Coach sign in', '<p class="muted">Sign in with your Google account to see who paid, your schedule and your customers.</p>', '<button class="btn btn-ball" data-act="signIn">Sign in with Google</button>');
   else if (st.phase === 'claim') html += gate('Set up your coach account', `<p class="muted">You're the first to sign in. Make <b>${esc(st.user.email)}</b> the coach account? Only this Google account will be able to open the backend.</p>`, '<button class="btn btn-ball" data-act="claim">Yes, I’m the coach</button><button class="btn btn-line btn-sm" data-act="signOut">Use a different account</button>');

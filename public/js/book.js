@@ -4,7 +4,7 @@ import {
   esc, heroHTML, barHTML, coachCardHTML, ICON, lessonById, todayStr, nowHM, addDays, dowOf, monthStart, addMonths, daysInMonth,
   fmtDate, fmtTime, endTime, slotKey, money, smsHref, venmoHref, venmoHandle, icsText, downloadFile, hoursUntil,
   fmtStamp, eventText, withBalances, blockTimes, REASONS, monthRange, monthBill, billLines,
-  priceFor, policyOf, policyFor, weatherText, feePctAt, freeUntil, policyText, chargeOf
+  priceFor, policyOf, policyFor, weatherText, feePctAt, freeUntil, policyText, chargeOf, demoBanner
 } from './common.js';
 
 const app = document.getElementById('app');
@@ -390,7 +390,7 @@ function render() {
       <p class="muted">Check your connection and try again.</p><button class="btn btn-ball" onclick="location.reload()">Try again</button></section></main>`; break;
     default: html = '<p class="loading">Loading…</p>';
   }
-  app.innerHTML = (isDemo ? '<p class="demo">Demo mode — bookings are only saved in this browser</p>' : '') + html;
+  app.innerHTML = (isDemo ? demoBanner('Practice mode — sample data, saved only in this browser') : '') + html;
 }
 
 function go(step) { st.step = step; st.error = ''; if (step !== 'home') st.flash = ''; render(); window.scrollTo(0, 0); }

@@ -3,6 +3,8 @@
 Phone-first booking site for Coach KJ, on Firebase Hosting and Firestore. Plain HTML, CSS and JS with no build step.
 
 ## Pages
+**Test drive:** coachkj.net/test opens every page in practice mode (?demo): sample customers and lessons saved only in that browser, with a Reset button. Nothing touches real data.
+
 Works on phones and on computers (on a wide screen the customer pages show KJ's photo beside the booking, and the coach backend gets a sidebar).
 
 - `/` is the public home page. It has a "Text KJ to get your link" button.

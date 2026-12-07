@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Test drive · Coach KJ Tennis Pro</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0F2A22">
+<link rel="icon" href="/img/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Inter:wght@400;500;600;700&display=swap">
+<style>
+/* The practice entrance to the real site: same pages, sample data kept in this browser only (?demo). */
+:root{color-scheme:light;--green:#0F2A22;--gold:#C9A35B;--gold-ink:#8A6A2C;--ivory:#F7F4EC;--ink:#16211C;--muted:#56625B;--line:#E4DFD2}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;background:var(--ivory);color:var(--ink);font:16px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+.photo{position:relative;height:min(100vw,460px);background:var(--green);overflow:hidden;color:#fff}
+.photo img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 30%}
+.photo::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(15,42,34,0) 30%,rgba(15,42,34,.6) 58%,rgba(15,42,34,.96) 86%,#0F2A22)}
+.mark{position:absolute;z-index:1;bottom:24px;left:max(5vw,20px);right:max(5vw,20px);max-width:600px;margin:0 auto}
+.mark h1{margin:0;font-family:"Cormorant Garamond",Georgia,serif;font-weight:700;font-size:clamp(50px,14vw,76px);line-height:.95;letter-spacing:.03em}
+.mark .sub{margin:8px 0 0;display:flex;align-items:center;gap:12px;font-size:13px;font-weight:600;letter-spacing:.46em;text-transform:uppercase;color:var(--gold)}
+.mark .sub::before{content:"";width:28px;height:1px;background:var(--gold)}
+.mark .lead{margin:14px 0 0;font-size:15px;color:#D7E0DA}
+main{padding:24px max(5vw,16px) 40px}
+.wrap{max-width:600px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+.pill{align-self:flex-start;background:var(--gold);color:var(--green);font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:5px 10px;border-radius:8px}
+.door{display:flex;align-items:center;gap:16px;background:#fff;border:1px solid var(--line);border-radius:18px;padding:18px;color:var(--ink);text-decoration:none;min-height:88px}
+.door:hover{border-color:var(--gold)}
+.door:focus-visible,button:focus-visible{outline:3px solid #1E5A45;outline-offset:2px}
+.door .ic{width:52px;height:52px;border-radius:14px;background:var(--green);display:grid;place-items:center;flex:none;overflow:hidden}
+.door .ic img{width:100%;height:100%;object-fit:cover}
+.door b{display:block;font-size:18px}
+.door span.s{display:block;color:var(--muted);font-size:14px;margin-top:2px}
+.door .go{margin-left:auto;flex:none;color:var(--gold-ink)}
+.door.main{border:2px solid var(--gold)}
+.tip{margin:8px 0 0;padding:14px 16px;border-radius:14px;background:#E6ECE6;color:var(--green);font-size:14px}
+.warn{padding:14px 16px;border-radius:14px;background:#F8E8D6;color:#5E2E00;font-size:14px}
+.reset{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:#fff;border:1px solid var(--line);border-radius:18px;padding:16px 18px}
+.reset button{min-height:44px;padding:0 16px;border-radius:12px;border:1.5px solid #CFC8B8;background:#fff;font:600 15px Inter,system-ui,sans-serif;color:var(--ink);cursor:pointer}
+.note{color:var(--muted);font-size:13px;margin:0}
+.live{color:var(--green);font-weight:600}
+</style>
+</head>
+<body>
+<header class="photo">
+  <img src="/img/hero.jpg" width="900" height="1200" alt="Coach KJ on the court with his racket and a cart of tennis balls">
+  <div class="mark">
+    <h1>COACH KJ</h1>
+    <p class="sub">Tennis Pro</p>
+    <p class="lead">Test drive of the real site. Tap a door, try anything, then come back here.</p>
+  </div>
+</header>
+
+<main><div class="wrap">
+  <span class="pill">Practice mode · sample data</span>
+  <nav aria-label="Parts of the site" style="display:flex;flex-direction:column;gap:12px">
+    <a class="door main" href="/c/demo-maya-0001?demo">
+      <span class="ic"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#C9A35B" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c.8-3.8 3.6-6 7-6s6.2 2.2 7 6"/></svg></span>
+      <span><b>Customer view</b><span class="s">Maya's link: book, pay, move or cancel her lessons, see her bill</span></span>
+      <svg class="go" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+    </a>
+    <a class="door" href="/c/demo-ava-00001?demo">
+      <span class="ic"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#C9A35B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="7" width="16" height="13" rx="2"/><path d="M9 7V5h6v2M4 12h16"/></svg></span>
+      <span><b>Package customer</b><span class="s">Ava prepaid 6 lessons: see every credit and debit under Your account</span></span>
+      <svg class="go" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+    </a>
+    <a class="door" href="/coach?demo">
+      <span class="ic"><img src="/img/kj.jpg" width="52" height="52" alt=""></span>
+      <span><b>Coach backend</b><span class="s">Who paid, Bills, Schedule, Stats, Customers, Settings — no sign-in needed here</span></span>
+      <svg class="go" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+    </a>
+    <a class="door" href="/?demo">
+      <span class="ic"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#C9A35B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l9-7 9 7v9H3z"/><path d="M10 20v-5h4v5"/></svg></span>
+      <span><b>Public home page</b><span class="s">What anyone sees at CoachKJ.net</span></span>
+      <svg class="go" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+    </a>
+  </nav>
+
+  <p class="tip">Try this: as Maya, book a lesson, then move or cancel one (pick a reason). As Ava, book with a package lesson. Then open the coach backend: Bills (Text bill, Mark paid), Schedule (Day/Month, Taken, Rain out), Stats, and Settings (rates and cancel rules).</p>
+  <p class="warn"><b>Safe to play with.</b> Everything here is sample data saved only in this browser. It never reaches real customers, payments or KJ's real schedule. Text and Venmo buttons still open your Messages and Venmo apps, so just don't hit send.</p>
+
+  <div class="reset">
+    <span><b>Start over</b><br><span class="note" id="reset-note">Put the sample customers and lessons back the way they started.</span></span>
+    <button type="button" id="reset">Reset sample data</button>
+  </div>
+  <p class="note">The real site is <a class="live" href="/">coachkj.net</a>. KJ's real backend is <a class="live" href="/coach">coachkj.net/coach</a> (Google sign-in).</p>
+</div></main>
+
+<script>
+// Sample data lives in this browser's storage under keys starting "coachkj-demo".
+document.getElementById('reset').addEventListener('click', () => {
+  const note = document.getElementById('reset-note');
+  try {
+    Object.keys(localStorage).filter(k => k.startsWith('coachkj-demo')).forEach(k => localStorage.removeItem(k));
+    note.textContent = 'Done. The sample data is back to the start.';
+  } catch (e) {
+    note.textContent = 'This browser blocked it. Closing the tab clears the sample data too.';
+  }
+});
+</script>
+</body>
+</html>

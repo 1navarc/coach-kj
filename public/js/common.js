@@ -305,7 +305,10 @@ export function makeToken(n = 16) {
   const a = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
   return Array.from(crypto.getRandomValues(new Uint8Array(n)), x => a[x % a.length]).join('');
 }
-export function linkUrl(token) { return `${location.origin}/c/${token}`; }
+// Practice mode (?demo, from coachkj.net/test): sample data kept in this browser only. Links keep it on.
+export const DEMO_QS = new URLSearchParams(location.search).has('demo') ? '?demo' : '';
+export const demoBanner = text => `<p class="demo">${text} · <a href="/test">Test menu</a></p>`;
+export function linkUrl(token) { return `${location.origin}/c/${token}${DEMO_QS}`; }
 
 export function icsText({ title, date, time, minutes, location, description }) {
   const [y, mo, d] = date.split('-').map(Number);

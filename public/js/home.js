@@ -1,13 +1,13 @@
 // Public home page (no personal link).
 import { getApi, isDemo } from './data.js';
-import { DEFAULT_SETTINGS, esc, heroHTML, coachCardHTML, smsHref, ICON } from './common.js';
+import { DEFAULT_SETTINGS, esc, heroHTML, coachCardHTML, smsHref, ICON, DEMO_QS, demoBanner } from './common.js';
 
 const app = document.getElementById('app');
 
 function render(s) {
   const textHref = s.coachPhone ? smsHref(s.coachPhone, "Hi KJ, I'd like to book a tennis lesson. My name is ") : '';
   app.innerHTML = `
-${isDemo ? '<p class="demo">Demo mode — nothing here is real yet</p>' : ''}
+${isDemo ? demoBanner('Practice mode — sample data') : ''}
 ${heroHTML('Tennis lessons · All levels')}
 <main class="main">
   <section class="card">
@@ -28,7 +28,7 @@ ${heroHTML('Tennis lessons · All levels')}
       <div class="stack-sm">${s.location ? `<p style="font-weight:600">${esc(s.location)}</p>` : ''}${s.hoursText ? `<p class="muted small">${esc(s.hoursText)}</p>` : ''}</div></div>
   </section>` : ''}
 </main>
-<p class="foot">Pay by Venmo, cash or check · <a href="/coach">Coach login</a></p>`;
+<p class="foot">Pay by Venmo, cash or check · <a href="/coach${DEMO_QS}">Coach login</a></p>`;
 }
 
 render(DEFAULT_SETTINGS);
