@@ -5,6 +5,8 @@ rules_version = '2';
 //   account history, move or cancel lessons more than 24 hours ahead, and use prepaid package lessons.
 // - Lessons start on any quarter hour. Each day's schedule (days/{date}) records which booking holds each 15-minute
 //   block, so two lessons can never overlap. All times are Hawaii time (UTC-10, no daylight saving).
+// - Cancels keep the lesson (cancelled, reasonCategory, reasonNote, cancelledAt, cancelledBy, noticeHours, feePercent,
+//   feeAmount). Stats are worked out on the coach's page from bookings and the log; nothing new is readable by customers.
 // - Monthly bills are worked out from bookings and the log. Account credit (moneyCredit, in dollars) is coach-only.
 // - Each check below reads as few documents as possible: Firestore allows at most 20 reads per save.
 service cloud.firestore {
@@ -30,13 +32,15 @@ service cloud.firestore {
         + duration.value(int(t[0]) + 10, 'h') + duration.value(int(t[1]), 'm');
     }
     // KJ's cancellation policy (Settings): tiers "less than N hours before → P%", shortest window first.
-    function policy() {
-      return get(/databases/$(database)/documents/settings/main).data.get('cancelPolicy', [{'hours': 2, 'pct': 100}, {'hours': 24, 'pct': 50}]);
+    // Weather cancels use their own rules (weatherPolicy, empty = always free).
+    function policy(category) {
+      let s = get(/databases/$(database)/documents/settings/main).data;
+      return category == 'weather' ? s.get('weatherPolicy', []) : s.get('cancelPolicy', [{'hours': 2, 'pct': 100}, {'hours': 24, 'pct': 50}]);
     }
     function inTier(p, i, start) { return p.size() > i && request.time > start - duration.value(p[i].hours, 'h'); }
-    // Percent charged for cancelling now (0 = free). Moving online is only allowed while this is 0.
-    function feePct(start) {
-      let p = policy();
+    // Percent charged for cancelling now for this reason (0 = free). Moving online is only allowed while the normal one is 0.
+    function feePct(start, category) {
+      let p = policy(category);
       return inTier(p, 0, start) ? p[0].pct : inTier(p, 1, start) ? p[1].pct : inTier(p, 2, start) ? p[2].pct : 0;
     }
 
@@ -127,30 +131,37 @@ service cloud.firestore {
         && (
           (after.credits == was - 1 && was > 0 && newPackageBooking(getAfter(bookingPath(bid)).data, token))
           ||
-          (after.credits == was + 1 && !existsAfter(bookingPath(bid)) && packageBooking(get(bookingPath(bid)).data, token))
+          (after.credits == was + 1 && freeCancelNow(get(bookingPath(bid)).data, getAfter(bookingPath(bid)).data, token))
         );
     }
     function packageBooking(b, token) { return b.token == token && b.get('paidMethod', null) == 'package'; }
     function newPackageBooking(b, token) { return b.createdAt == request.time && packageBooking(b, token); }
+    // A package lesson cancelled for free in this same save (it was not cancelled before).
+    function freeCancelNow(before, after, token) {
+      return packageBooking(before, token) && before.get('cancelled', false) == false
+        && after.get('cancelled', false) == true && after.get('feePercent', 1) == 0;
+    }
 
     function mirrorMatches(token, bid, m) {
       let b = getAfter(bookingPath(bid)).data;
       return b.token == token
-        && m.keys().hasOnly(['date', 'time', 'lessonName', 'minutes', 'rate', 'method', 'status', 'paidOn', 'paidMethod', 'cancelled', 'cancelPct', 'cancelReason'])
+        && m.keys().hasOnly(['date', 'time', 'lessonName', 'minutes', 'rate', 'method', 'status', 'paidOn', 'paidMethod', 'cancelled', 'feePercent', 'reasonCategory', 'reasonNote'])
         && m.date == b.date && m.time == b.time && m.rate == b.rate && m.method == b.method
         && m.status == b.status && m.lessonName == b.lessonName && m.minutes == b.minutes
         && m.get('paidOn', null) == b.get('paidOn', null)
         && m.get('paidMethod', null) == b.get('paidMethod', null)
         && m.get('cancelled', false) == b.get('cancelled', false)
-        && m.get('cancelPct', 0) == b.get('cancelPct', 0)
-        && m.get('cancelReason', '') == b.get('cancelReason', '');
+        && m.get('feePercent', 0) == b.get('feePercent', 0)
+        && m.get('reasonCategory', '') == b.get('reasonCategory', '')
+        && m.get('reasonNote', '') == b.get('reasonNote', '');
     }
 
     match /bookings/{id} {
       allow read: if isCoach();
       allow create: if isCoach() || validCustomerBooking(id);
-      allow update: if isCoach() || validCustomerMove(id) || validCustomerLateCancel(id);
-      allow delete: if isCoach() || validCustomerCancel(id);
+      // Customers never delete: a cancel keeps the lesson, marked cancelled.
+      allow update: if isCoach() || validCustomerMove(id) || validCustomerCancel(id);
+      allow delete: if isCoach();
     }
 
     function validCustomerBooking(id) {
@@ -186,7 +197,7 @@ service cloud.firestore {
       return n.diff(b).affectedKeys().hasOnly(['date', 'time', 'blocks', 'startAt', 'movedAt'])
         && okDate(n.date) && okTime(n.time)
         && b.get('cancelled', false) == false
-        && feePct(b.startAt) == 0
+        && feePct(b.startAt, '') == 0
         && n.startAt == startOf(n.date, n.time)
         && n.startAt > request.time
         && n.movedAt == request.time
@@ -196,30 +207,30 @@ service cloud.firestore {
     }
     function mirrorAt(m, n) { return m.date == n.date && m.time == n.time; }
 
-    // Late cancel (inside a policy window, before the start): the lesson stays on the bill at exactly the policy's
-    // percentage, its time is freed, and a package lesson is not refunded.
-    function validCustomerLateCancel(id) {
-      let b = resource.data;
-      let n = request.resource.data;
-      let pct = feePct(b.startAt);
-      return n.diff(b).affectedKeys().hasOnly(['cancelled', 'cancelPct', 'cancelReason', 'cancelledAt', 'cancelledBy', 'blocks'])
-        && b.get('cancelled', false) == false
-        && b.startAt > request.time && pct > 0
-        && (b.status == 'unpaid' || b.get('paidMethod', null) == 'package')
-        && n.cancelled == true && n.cancelPct == pct && n.cancelledAt == request.time && n.cancelledBy == 'customer'
-        && n.blocks == [] && n.cancelReason is string && n.cancelReason.size() <= 60
-        && mirrorCancelled(getAfter(mirrorPath(b.token, id)).data, n);
-    }
-    function mirrorCancelled(m, n) { return m.get('cancelled', false) == true && m.get('cancelPct', 0) == n.cancelPct; }
-
-    // Free cancel (outside the policy's windows): the booking is removed; a package lesson is refunded.
+    // Customer cancel, before the lesson starts: the lesson stays, marked cancelled, with the reason, notice and
+    // exactly the policy's fee for that reason (0 = free). Its time is freed. A free cancel of a package lesson
+    // gives the lesson back in the same save; a late one uses it up.
     function validCustomerCancel(id) {
       let b = resource.data;
-      return b.startAt > request.time && b.get('cancelled', false) == false && feePct(b.startAt) == 0
-        && !existsAfter(mirrorPath(b.token, id))
-        && (b.get('paidMethod', null) == 'package'
-          ? (getAfter(linkPath(b.token)).data.credits == get(linkPath(b.token)).data.get('credits', 0) + 1)
-          : b.status == 'unpaid');
+      let n = request.resource.data;
+      let pct = feePct(b.startAt, n.get('reasonCategory', ''));
+      let pkg = b.get('paidMethod', null) == 'package';
+      return n.diff(b).affectedKeys().hasOnly(['cancelled', 'reasonCategory', 'reasonNote', 'cancelledAt', 'cancelledBy',
+                                               'noticeHours', 'feePercent', 'feeAmount', 'blocks'])
+        && b.get('cancelled', false) == false
+        && b.startAt > request.time
+        && (b.status == 'unpaid' || pkg)
+        && n.cancelled == true && n.cancelledAt == request.time && n.cancelledBy == 'customer'
+        && n.reasonCategory in ['weather', 'travel', 'sick', 'conflict', 'other']
+        && n.reasonNote is string && n.reasonNote.size() <= 100
+        && n.noticeHours is number && n.blocks == []
+        && n.feePercent == pct
+        && n.feeAmount is number && (pkg ? n.feeAmount == 0 : math.abs(n.feeAmount * 100 - b.rate * pct) < 1)
+        && mirrorCancelled(getAfter(mirrorPath(b.token, id)).data, n)
+        && (pkg && pct == 0 ? getAfter(linkPath(b.token)).data.credits == get(linkPath(b.token)).data.get('credits', 0) + 1 : true);
+    }
+    function mirrorCancelled(m, n) {
+      return m.get('cancelled', false) == true && m.get('feePercent', -1) == n.feePercent && m.get('reasonCategory', '') == n.reasonCategory;
     }
 
     // ----- Activity log: append-only, time-stamped by the server. Nobody can edit or delete an entry. -----
@@ -243,21 +254,23 @@ service cloud.firestore {
       let e = request.resource.data;
       let p = bookingPath(e.bookingId);
       return e.keys().hasOnly(['type', 'at', 'by', 'customerId', 'name', 'token', 'bookingId', 'date', 'time',
-                               'fromDate', 'fromTime', 'method', 'lessonName', 'rate', 'reason', 'pct'])
+                               'fromDate', 'fromTime', 'method', 'lessonName', 'rate', 'reason', 'reasonCategory', 'pct'])
         && e.by == 'customer' && e.at == request.time
         && e.token is string && e.bookingId is string
         && e.get('name', '') is string && e.get('name', '').size() <= 80
         && e.get('lessonName', '') is string && e.get('lessonName', '').size() <= 80
-        && e.get('reason', '') is string && e.get('reason', '').size() <= 60
+        && e.get('reason', '') is string && e.get('reason', '').size() <= 140
         && (e.type == 'booked' ? bookedMatches(e, getAfter(p).data)
           : e.type == 'moved' ? movedMatches(e, get(p).data, getAfter(p).data)
-          : e.type == 'cancelled' ? ((!existsAfter(p) || lateCancelled(getAfter(p).data, e)) && cancelledMatches(e, get(p).data))
+          : e.type == 'cancelled' ? (cancelledNow(get(p).data, getAfter(p).data, e) && cancelledMatches(e, get(p).data))
           : false);
     }
     function sameCustomer(e, b) { return b.token == e.token && b.customerId == e.customerId; }
     function sameLesson(e, b) { return sameCustomer(e, b) && b.date == e.date && b.time == e.time; }
     function cancelledMatches(e, b) { return sameLesson(e, b) && b.method == e.method; }
-    function lateCancelled(after, e) { return after.get('cancelled', false) == true && after.get('cancelPct', 0) == e.get('pct', -1); }
+    function cancelledNow(before, after, e) {
+      return before.get('cancelled', false) == false && after.get('cancelled', false) == true && after.get('feePercent', -1) == e.get('pct', 0);
+    }
     function bookedMatches(e, b) { return b.createdAt == request.time && sameLesson(e, b) && b.method == e.method && b.rate == e.rate; }
     function movedMatches(e, before, after) {
       return sameCustomer(e, before) && before.date == e.fromDate && before.time == e.fromTime

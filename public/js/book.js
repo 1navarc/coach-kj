@@ -3,14 +3,14 @@ import { getApi, isDemo } from './data.js';
 import {
   esc, heroHTML, barHTML, coachCardHTML, ICON, lessonById, todayStr, nowHM, addDays, dowOf, monthStart, addMonths, daysInMonth,
   fmtDate, fmtTime, endTime, slotKey, money, smsHref, venmoHref, venmoHandle, icsText, downloadFile, hoursUntil,
-  fmtStamp, eventText, withBalances, blockTimes, CUSTOMER_REASONS, monthRange, monthBill, billLines,
-  priceFor, policyOf, feePctAt, freeUntil, policyText, chargeOf
+  fmtStamp, eventText, withBalances, blockTimes, REASONS, monthRange, monthBill, billLines,
+  priceFor, policyOf, policyFor, weatherText, feePctAt, freeUntil, policyText, chargeOf
 } from './common.js';
 
 const app = document.getElementById('app');
 const token = decodeURIComponent((location.pathname.match(/\/c\/([^/?#]+)/) || [])[1] || new URLSearchParams(location.search).get('t') || '');
 const st = {
-  step: 'loading', settings: null, link: null, lesson: null, lessons: [], history: [], showAll: false, month: null, date: null, time: null, method: 'bill', cancelReason: '', billMonth: null,
+  step: 'loading', settings: null, link: null, lesson: null, lessons: [], history: [], showAll: false, month: null, date: null, time: null, method: 'bill', cancelReason: '', cancelNote: '', billMonth: null,
   taken: new Set(), owners: {}, busy: false, error: '', flash: '', moving: null, cancelling: null, lastMethod: null
 };
 let api;
@@ -53,7 +53,7 @@ function billCard() {
   }
   const [from, to] = monthRange(st.billMonth);
   const inMonth = x => x.date >= from && x.date <= to;
-  const bill = monthBill(st.lessons.filter(inMonth), st.history.filter(e => e.type === 'cancelled' && inMonth(e)), st.link.moneyCredit);
+  const bill = monthBill(st.lessons.filter(inMonth), oldCancels().filter(inMonth), st.link.moneyCredit);
   const label = fmtDate(st.billMonth, 'month');
   if (!bill.items.length && !bill.cancels.length && st.billMonth === monthRange(today)[0] && !bill.credit) return '';
   const lines = billLines(bill).map(t => `<li>${esc(t)}</li>`).join('');
@@ -92,11 +92,14 @@ function accountCard() {
     ${rows.length > 6 ? `<button class="link-btn" data-act="allHist">${st.showAll ? 'Show less' : `Show all ${rows.length}`}</button>` : ''}
   </section>`;
 }
+// Cancellations that only exist in the activity log (from before cancelled lessons were kept on the record).
+const oldCancels = () => { const ids = new Set(st.lessons.map(l => l.id)); return st.history.filter(e => e.type === 'cancelled' && !ids.has(e.bookingId)); };
 const credits = () => Math.max(0, Number(st.link && st.link.credits) || 0);
 const policy = () => policyOf(st.settings);
 const price = () => priceFor(st.link.rate, st.lesson.minutes);
 // Percent charged if this lesson were cancelled right now, per KJ's policy.
-const feeNow = l => feePctAt(policy(), hoursUntil(l.date, l.time));
+// (Weather has its own rules; with no reason picked yet, the normal rules apply.)
+const feeNow = (l, category) => feePctAt(policyFor(st.settings, category), hoursUntil(l.date, l.time));
 const upcoming = () => st.lessons.filter(l => !l.cancelled && l.date >= todayStr() && hoursUntil(l.date, l.time) > -1).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
@@ -182,7 +185,7 @@ function homeScreen() {
     <button class="btn btn-ball" data-act="start">Book a lesson ${ICON.arrow}</button>
   </section>
   ${list.length ? `<section class="card"><h2 class="h3">Your lessons</h2>${list.map(lessonRow).join('<div class="divider"></div>')}
-    <p class="small muted">${esc(policyText(policy()))}</p></section>` : ''}
+    <p class="small muted">${esc(policyText(policy()))} ${esc(weatherText(st.settings))}</p></section>` : ''}
   ${billCard()}
   ${accountCard()}
   ${coachCardHTML(s)}
@@ -292,7 +295,7 @@ function balanceCard() {
   const c = credits(), mc = Number(st.link.moneyCredit) || 0;
   const [from, to] = monthRange(st.date || todayStr());
   const inMonth = x => x.date >= from && x.date <= to;
-  const bill = monthBill(st.lessons.filter(inMonth), st.history.filter(e => e.type === 'cancelled' && inMonth(e)), mc);
+  const bill = monthBill(st.lessons.filter(inMonth), oldCancels().filter(inMonth), mc);
   const monthName = fmtDate(from, 'month').split(' ')[0];
   return `<section class="card" style="gap:10px" aria-labelledby="bal-h">
     <h2 class="h3" id="bal-h">Your balance</h2>
@@ -328,12 +331,13 @@ function cancelConfirmScreen() {
   <section class="card" style="gap:10px">
     <div class="kv"><span>When</span><span>${esc(fmtDate(l.date))} · ${esc(fmtTime(l.time))}</span></div>
     <div class="kv"><span>Lesson</span><span>${esc(l.lessonName)}</span></div>
-    ${feeNow(l) ? `<div class="divider"></div><div class="kv"><span>Late-cancel charge</span><span>${feeNow(l)}% · ${l.paidMethod === 'package' ? 'uses your package lesson' : esc(money(chargeOf({ ...l, cancelled: true, cancelPct: feeNow(l) })))}</span></div>
-      <p class="small muted">${esc(policyText(policy()))}${l.paidMethod === 'package' ? '' : ' The charge goes on your bill.'}</p>`
-      : l.paidMethod === 'package' ? '<p class="small muted">Free to cancel. Your package lesson goes back to you.</p>' : '<p class="small muted">Free to cancel. It comes off your bill.</p>'}
+    ${feeNow(l, st.cancelReason) ? `<div class="divider"></div><div class="kv"><span>Late-cancel charge</span><span>${feeNow(l, st.cancelReason)}% · ${l.paidMethod === 'package' ? 'uses your package lesson' : esc(money(chargeOf({ ...l, cancelled: true, feePercent: feeNow(l, st.cancelReason) })))}</span></div>
+      <p class="small muted">${esc(policyText(policy()))} ${esc(weatherText(st.settings))}${l.paidMethod === 'package' ? '' : ' The charge goes on your bill.'}</p>`
+      : `<p class="small muted">Free to cancel${st.cancelReason === 'weather' && feeNow(l) ? ' for weather' : ''}. ${l.paidMethod === 'package' ? 'Your package lesson goes back to you.' : 'It comes off your bill.'}</p>`}
   </section>
   <section class="stack"><h2 class="label">Reason</h2>
-    <div class="chips" role="group" aria-label="Reason for cancelling">${CUSTOMER_REASONS.map(r => `<button class="chip" aria-pressed="${st.cancelReason === r}" data-act="reason" data-r="${esc(r)}">${esc(r)}</button>`).join('')}</div></section>
+    <div class="chips" role="group" aria-label="Reason for cancelling">${REASONS.map(([k, r]) => `<button class="chip" aria-pressed="${st.cancelReason === k}" data-act="reason" data-r="${k}">${esc(r)}</button>`).join('')}</div>
+    ${st.cancelReason === 'other' ? `<div class="field"><label for="cancel-note">What's up? (optional)</label><input id="cancel-note" maxlength="100" autocomplete="off" value="${esc(st.cancelNote)}"></div>` : ''}</section>
   <button class="btn btn-red" data-act="doCancel" ${st.busy || !st.cancelReason ? 'disabled' : ''}>${st.busy ? 'Cancelling…' : st.cancelReason ? 'Yes, cancel it' : 'Pick a reason to cancel'}</button>
   <button class="link-btn" data-act="home">Keep my lesson</button>
 </main>`;
@@ -391,6 +395,8 @@ function render() {
 
 function go(step) { st.step = step; st.error = ''; if (step !== 'home') st.flash = ''; render(); window.scrollTo(0, 0); }
 
+app.addEventListener('input', e => { if (e.target.id === 'cancel-note') st.cancelNote = e.target.value; });
+
 app.addEventListener('click', async e => {
   const el = e.target.closest('[data-act]');
   if (!el || el.disabled) return;
@@ -417,7 +423,7 @@ app.addEventListener('click', async e => {
   else if (act === 'method') { st.method = el.dataset.m; render(); }
   else if (act === 'confirm') confirmBooking();
   else if (act === 'move' && lesson) { st.moving = lesson; st.flash = ''; startPicking(); }
-  else if (act === 'cancel' && lesson) { st.cancelling = lesson; st.cancelReason = ''; go('cancelConfirm'); }
+  else if (act === 'cancel' && lesson) { st.cancelling = lesson; st.cancelReason = ''; st.cancelNote = ''; go('cancelConfirm'); }
   else if (act === 'allHist') { st.showAll = !st.showAll; render(); }
   else if (act === 'doMove') doMove();
   else if (act === 'reason') { st.cancelReason = el.dataset.r; render(); }
@@ -477,9 +483,8 @@ async function doCancel() {
   if (st.busy || !st.cancelling) return;
   st.busy = true; st.error = ''; render();
   try {
-    const l = st.cancelling, pct = feeNow(l);
-    if (pct) await api.lateCancelLesson(token, st.link, l, st.cancelReason, pct);
-    else await api.cancelLesson(token, st.link, l, st.cancelReason);
+    const l = st.cancelling, pct = feeNow(l, st.cancelReason);
+    await api.cancelLesson(token, st.link, l, { category: st.cancelReason, note: st.cancelReason === 'other' ? st.cancelNote.trim() : '', pct });
     st.cancelling = null; await refreshMine();
     st.busy = false; st.flash = `Your ${fmtDate(l.date)} lesson is cancelled.`; go('home');
   } catch (e) {

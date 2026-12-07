@@ -3,7 +3,7 @@
 // Every change also writes a time-stamped entry to the activity log (history),
 // and entries about a customer are copied to their own link so they can see them.
 import { firebaseConfig } from './firebase-config.js';
-import { withDefaults, priceFor, blockKeys, flatDays, slotKey, blockIds, blockTimes, makeToken, firstName, todayStr, addDays, weekStart, startAtDate, mirrorOf, CUSTOMER_EVENTS } from './common.js';
+import { withDefaults, priceFor, blockKeys, flatDays, REASON_LABEL, hoursUntil, slotKey, blockIds, blockTimes, makeToken, firstName, todayStr, addDays, weekStart, startAtDate, mirrorOf, CUSTOMER_EVENTS } from './common.js';
 
 const SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
 export const isDemo = !firebaseConfig.projectId || new URLSearchParams(location.search).has('demo');
@@ -32,6 +32,15 @@ function blockChanges(day, oldKeys, newKeys, bid) {
   return { add: newKeys.filter(k => !oldKeys.includes(k)), remove: oldKeys.filter(k => !newKeys.includes(k) && day[k] === bid) };
 }
 const lessonKeys = l => l.blocks || blockKeys(l.time, l.minutes);
+// What a cancel writes onto the lesson. The lesson is kept (marked cancelled) so bills and stats can see it.
+// opts: category (weather/travel/sick/conflict/other), note, pct (late-cancel percent from the policy).
+function cancelData(lesson, opts, by, stamp) {
+  const pct = Number(opts.pct) || 0, pkg = lesson.paidMethod === 'package' || lesson.method === 'package';
+  return { cancelled: true, reasonCategory: opts.category || 'other', reasonNote: String(opts.note || '').slice(0, 100),
+    cancelledAt: stamp, cancelledBy: by, noticeHours: Math.round(hoursUntil(lesson.date, lesson.time) * 10) / 10,
+    feePercent: pct, feeAmount: pkg ? 0 : Math.round((Number(lesson.rate) || 0) * pct) / 100, blocks: [] };
+}
+const reasonLabelOf = o => (REASON_LABEL[o.category] || 'Other') + (o.note ? `: ${String(o.note).slice(0, 100)}` : '');
 // The activity-log entry for something that happened to a lesson.
 function lessonEvent(type, by, bk, extra = {}) {
   return clean({ type, by, customerId: bk.customerId, name: bk.name, token: bk.token || undefined, bookingId: bk.id,
@@ -124,26 +133,18 @@ async function fireApi() {
         { date, time, fromDate: lesson.date, fromTime: lesson.time }));
       await batch.commit();
     },
-    async cancelLesson(token, link, lesson, reason) {
-      const batch = writeBatch(db);
-      batch.delete(doc(db, 'bookings', lesson.id));
-      const day = await readDay(lesson.date);
-      writeDay(batch, lesson.date, {}, lessonKeys(lesson).filter(k => day[k] === lesson.id), lesson.id);
-      batch.delete(mirrorRef(token, lesson.id));
-      if (lesson.paidMethod === 'package') batch.update(doc(db, 'links', token), { credits: increment(1), lastCreditBooking: lesson.id });
-      log(batch, lessonEvent('cancelled', 'customer', { ...lesson, token, customerId: link.customerId, name: link.firstName }, { reason: reason || undefined }));
-      await batch.commit();
-    },
-
-    // Cancel inside a fee window: the lesson stays on their bill at the policy's percentage, and its time opens back up.
-    async lateCancelLesson(token, link, lesson, reason, pct) {
-      const batch = writeBatch(db);
-      const data = { cancelled: true, cancelPct: pct, cancelReason: reason || '', cancelledAt: serverTimestamp(), cancelledBy: 'customer', blocks: [] };
+    // Customer cancel (free or late). The lesson stays, marked cancelled; its time opens back up.
+    // A free cancel of a package lesson gives the lesson back; a late one uses it up.
+    async cancelLesson(token, link, lesson, opts) {
+      const batch = writeBatch(db), pct = Number(opts.pct) || 0;
+      const data = cancelData(lesson, opts, 'customer', serverTimestamp());
       batch.update(doc(db, 'bookings', lesson.id), data);
       const day = await readDay(lesson.date);
       writeDay(batch, lesson.date, {}, lessonKeys(lesson).filter(k => day[k] === lesson.id), lesson.id);
-      batch.update(mirrorRef(token, lesson.id), { cancelled: true, cancelPct: pct, cancelReason: reason || '' });
-      log(batch, lessonEvent('cancelled', 'customer', { ...lesson, token, customerId: link.customerId, name: link.firstName }, { reason: reason || undefined, pct }));
+      batch.update(mirrorRef(token, lesson.id), { cancelled: true, feePercent: pct, reasonCategory: data.reasonCategory, reasonNote: data.reasonNote });
+      if (lesson.paidMethod === 'package' && !pct) batch.update(doc(db, 'links', token), { credits: increment(1), lastCreditBooking: lesson.id });
+      log(batch, lessonEvent('cancelled', 'customer', { ...lesson, token, customerId: link.customerId, name: link.firstName },
+        { reason: reasonLabelOf(opts), reasonCategory: data.reasonCategory, pct: pct || undefined }));
       await batch.commit();
     },
 
@@ -226,30 +227,22 @@ async function fireApi() {
       log(batch, lessonEvent('booked', 'coach', { ...booking, id: ref.id }));
       await batch.commit();
     },
-    // opts: reason, note, credit (dollars put on their account when a paid lesson is cancelled).
+    // Coach cancel. opts: category, note, pct (late-cancel fee, 0 = free), credit (dollars back on their account
+    // when a paid lesson is cancelled). The lesson stays, marked cancelled.
     async cancelBooking(bk, others, opts = {}) {
-      const batch = writeBatch(db), pct = Number(opts.pct) || 0;
-      if (pct) {
-        // Late cancel with a fee: keep it on the bill at pct% (a package lesson is used up), free the time.
-        const data = { cancelled: true, cancelPct: pct, cancelReason: opts.reason || '', cancelNote: opts.note || '', cancelledAt: serverTimestamp(), cancelledBy: 'coach', blocks: [] };
-        batch.update(doc(db, 'bookings', bk.id), data);
-        if (bk.token) batch.set(mirrorRef(bk.token, bk.id), mirrorOf({ ...bk, ...data }));
-      } else {
-        batch.delete(doc(db, 'bookings', bk.id));
-        if (bk.token) {
-          batch.delete(mirrorRef(bk.token, bk.id));
-          if (bk.paidMethod === 'package') batch.update(doc(db, 'links', bk.token), { credits: increment(1), lastCreditBooking: bk.id });
-        }
+      const batch = writeBatch(db), pct = Number(opts.pct) || 0, credit = Number(opts.credit) || 0;
+      const data = { ...cancelData(bk, opts, 'coach', serverTimestamp()), ...(credit ? { creditGiven: credit } : {}) };
+      batch.update(doc(db, 'bookings', bk.id), data);
+      if (bk.token) {
+        batch.set(mirrorRef(bk.token, bk.id), mirrorOf({ ...bk, ...data }));
+        if (bk.paidMethod === 'package' && !pct) batch.update(doc(db, 'links', bk.token), { credits: increment(1), lastCreditBooking: bk.id });
       }
       const day = await readDay(bk.date), mine = lessonKeys(bk).filter(k => day[k] === bk.id);
       if (others.length) writeDay(batch, bk.date, own(mine, others[0].id), [], bk.id);
       else writeDay(batch, bk.date, {}, mine, bk.id);
-      const credit = Number(opts.credit) || 0;
-      if (credit) {
-        if (bk.token) batch.update(doc(db, 'links', bk.token), { moneyCredit: increment(credit) });
-      }
+      if (credit && bk.token) batch.update(doc(db, 'links', bk.token), { moneyCredit: increment(credit) });
       log(batch, lessonEvent('cancelled', 'coach', bk, { method: bk.paidMethod === 'package' ? 'package' : bk.method,
-        reason: opts.reason || undefined, note: opts.note || undefined, credit: credit || undefined, pct: pct || undefined }));
+        reason: reasonLabelOf(opts), reasonCategory: data.reasonCategory, credit: credit || undefined, pct: pct || undefined }));
       await batch.commit();
     },
     // A credit (+, lowers their bill) or extra charge (−) on a customer's account.
@@ -343,7 +336,7 @@ async function fireApi() {
 
 // ---------- Demo store (this browser only) ----------
 function demoApi() {
-  const KEY = 'coachkj-demo-v5';
+  const KEY = 'coachkj-demo-v6';
   let mem = null;
   const load = () => {
     if (mem) return mem;
@@ -410,21 +403,15 @@ function demoApi() {
         { date, time, fromDate: lesson.date, fromTime: lesson.time }));
       notify();
     },
-    async cancelLesson(token, link, lesson, reason) {
-      const st = fresh();
-      delete st.bookings[lesson.id];
+    async cancelLesson(token, link, lesson, opts) {
+      const st = fresh(); const bk = st.bookings[lesson.id]; if (!bk || bk.cancelled) throw denied();
+      const pct = Number(opts.pct) || 0, data = cancelData(lesson, opts, 'customer', now());
+      Object.assign(bk, data);
       blockIds(lesson.date, lesson.time, lesson.minutes).forEach(id => freeSlot(st, id, lesson.id));
-      delete mirrors(st, token)[lesson.id];
-      if (lesson.paidMethod === 'package') st.links[token].credits = (st.links[token].credits || 0) + 1;
-      log(st, lessonEvent('cancelled', 'customer', { ...lesson, token, customerId: link.customerId, name: link.firstName }, { reason: reason || undefined }));
-      notify();
-    },
-    async lateCancelLesson(token, link, lesson, reason, pct) {
-      const st = fresh(); const bk = st.bookings[lesson.id]; if (!bk) throw denied();
-      Object.assign(bk, { cancelled: true, cancelPct: pct, cancelReason: reason || '', cancelledAt: now(), cancelledBy: 'customer', blocks: [] });
-      blockIds(lesson.date, lesson.time, lesson.minutes).forEach(id => freeSlot(st, id, lesson.id));
-      Object.assign(mirrors(st, token)[lesson.id], { cancelled: true, cancelPct: pct, cancelReason: reason || '' });
-      log(st, lessonEvent('cancelled', 'customer', { ...lesson, token, customerId: link.customerId, name: link.firstName }, { reason: reason || undefined, pct }));
+      Object.assign(mirrors(st, token)[lesson.id], { cancelled: true, feePercent: pct, reasonCategory: data.reasonCategory, reasonNote: data.reasonNote });
+      if (lesson.paidMethod === 'package' && !pct) st.links[token].credits = (st.links[token].credits || 0) + 1;
+      log(st, lessonEvent('cancelled', 'customer', { ...lesson, token, customerId: link.customerId, name: link.firstName },
+        { reason: reasonLabelOf(opts), reasonCategory: data.reasonCategory, pct: pct || undefined }));
       notify();
     },
     onAuth(cb) { setTimeout(() => cb(user), 0); return () => {}; },
@@ -467,24 +454,17 @@ function demoApi() {
       notify();
     },
     async cancelBooking(bk, others, opts = {}) {
-      const st = fresh(), pct = Number(opts.pct) || 0;
-      const credit = Number(opts.credit) || 0;
+      const st = fresh(), pct = Number(opts.pct) || 0, credit = Number(opts.credit) || 0;
       if (credit && bk.token && st.links[bk.token]) st.links[bk.token].moneyCredit = (st.links[bk.token].moneyCredit || 0) + credit;
-      if (pct) {
-        Object.assign(st.bookings[bk.id], { cancelled: true, cancelPct: pct, cancelReason: opts.reason || '', cancelNote: opts.note || '', cancelledAt: now(), cancelledBy: 'coach', blocks: [] });
-        (bk.slotIds || blockIds(bk.date, bk.time, bk.minutes)).forEach(id => freeSlot(st, id, bk.id, others));
-        if (bk.token) mirrors(st, bk.token)[bk.id] = mirrorOf(st.bookings[bk.id]);
-        log(st, lessonEvent('cancelled', 'coach', bk, { method: bk.paidMethod === 'package' ? 'package' : bk.method, reason: opts.reason || undefined, note: opts.note || undefined, credit: credit || undefined, pct }));
-        notify(); return;
-      }
-      delete st.bookings[bk.id];
+      const data = { ...cancelData(bk, opts, 'coach', now()), ...(credit ? { creditGiven: credit } : {}) };
+      Object.assign(st.bookings[bk.id], data);
       (bk.slotIds || blockIds(bk.date, bk.time, bk.minutes)).forEach(id => freeSlot(st, id, bk.id, others));
       if (bk.token) {
-        delete mirrors(st, bk.token)[bk.id];
-        if (bk.paidMethod === 'package' && st.links[bk.token]) st.links[bk.token].credits = (st.links[bk.token].credits || 0) + 1;
+        mirrors(st, bk.token)[bk.id] = mirrorOf(st.bookings[bk.id]);
+        if (bk.paidMethod === 'package' && !pct && st.links[bk.token]) st.links[bk.token].credits = (st.links[bk.token].credits || 0) + 1;
       }
       log(st, lessonEvent('cancelled', 'coach', bk, { method: bk.paidMethod === 'package' ? 'package' : bk.method,
-        reason: opts.reason || undefined, note: opts.note || undefined, credit: credit || undefined }));
+        reason: reasonLabelOf(opts), reasonCategory: data.reasonCategory, credit: credit || undefined, pct: pct || undefined }));
       notify();
     },
     async adjustCredit(c, amount, reason) {
@@ -553,6 +533,7 @@ function demoApi() {
   };
 }
 
+const monthStartOf = ds => ds.slice(0, 8) + '01';
 function seed() {
   const st = { settings: { main: { location: 'Demo court · your location here', hoursText: 'Mon–Sat, mornings and afternoons', coachPhone: '' } },
     customers: {}, links: {}, lessons: {}, bookings: {}, slots: {}, packages: {}, history: {} };
@@ -592,5 +573,22 @@ function seed() {
   add('c0', addDays(ws, 2), '16:00', 'venmo', false, 20);
   add('c2', addDays(ws, 3), '17:00', 'cash', false, 10);
   add('c0', addDays(today, 1) > addDays(ws, 2) ? addDays(today, 3) : addDays(today, 4), '09:00', 'venmo', false, 5);
+  // Some cancelled lessons this month, kept on the record, so Stats has something to show.
+  const cancelSeed = (cid, date, time, extra) => {
+    add(cid, date, time, 'bill', false, 72);
+    const id = 'b' + (Object.keys(st.bookings).length - 1), b = st.bookings[id];
+    Object.assign(b, { cancelled: true, blocks: [], ...extra });
+    Object.keys(st.slots).forEach(k => { if (st.slots[k].bookingId === id) delete st.slots[k]; });
+    st.lessons[b.token][id] = mirrorOf(b);
+    log(lessonEvent('cancelled', extra.cancelledBy, { ...b, id }, { reason: extra.reasonCategory, reasonCategory: extra.reasonCategory, pct: extra.feePercent || undefined }), 48);
+  };
+  const m1 = monthStartOf(today);
+  cancelSeed('c0', addDays(m1, 1), '16:00', { reasonCategory: 'sick', reasonNote: '', cancelledAt: ago(80), cancelledBy: 'customer', noticeHours: 30, feePercent: 0, feeAmount: 0 });
+  cancelSeed('c1', addDays(m1, 2), '15:00', { reasonCategory: 'travel', reasonNote: '', cancelledAt: ago(60), cancelledBy: 'customer', noticeHours: 5, feePercent: 50, feeAmount: 30 });
+  cancelSeed('c2', addDays(m1, 3), '17:00', { reasonCategory: 'weather', reasonNote: '', cancelledAt: ago(56), cancelledBy: 'coach', noticeHours: 1.5, feePercent: 0, feeAmount: 0 });
+  cancelSeed('c1', addDays(m1, 4), '15:00', { reasonCategory: 'conflict', reasonNote: '', cancelledAt: ago(40), cancelledBy: 'customer', noticeHours: 80, feePercent: 0, feeAmount: 0 });
+  // An older-style cancel that only exists in the activity log, with a free-text reason ("Rain / weather" → Weather).
+  log({ type: 'cancelled', by: 'coach', customerId: 'c0', name: 'Maya', token: 'demo-maya-0001', bookingId: 'gone1', date: m1, time: '08:00',
+    method: 'venmo', lessonName: 'Private lesson', rate: 100, reason: 'Rain / weather' }, 120);
   return st;
 }

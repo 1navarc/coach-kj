@@ -28,7 +28,9 @@ export const DEFAULT_SETTINGS = {
   thankYou: true,
   thankYouText: 'Thanks for the great lesson today, {first}! See you next time. – Coach KJ',
   // Late-cancel charges: "less than N hours before the lesson → charge P%". Earlier than all of them is free.
-  cancelPolicy: [{ hours: 2, pct: 100 }, { hours: 24, pct: 50 }]
+  cancelPolicy: [{ hours: 2, pct: 100 }, { hours: 24, pct: 50 }],
+  // Weather cancels have their own rules (rain is hard to predict in Hawaii). Empty = weather is always free.
+  weatherPolicy: []
 };
 
 export function withDefaults(s) {
@@ -38,6 +40,7 @@ export function withDefaults(s) {
   out.availability = { ...DEFAULT_SETTINGS.availability, ...(src.availability || {}) };
   if (!Array.isArray(out.blockedDays)) out.blockedDays = [];
   if (!Array.isArray(out.cancelPolicy)) out.cancelPolicy = DEFAULT_SETTINGS.cancelPolicy;
+  if (!Array.isArray(out.weatherPolicy)) out.weatherPolicy = [];
   out.baseRate = Number(out.baseRate) > 0 ? Number(out.baseRate) : DEFAULT_SETTINGS.baseRate;
   return out;
 }
@@ -50,6 +53,13 @@ export function policyOf(s) {
   return (s.cancelPolicy || []).map(r => ({ hours: Math.round(Number(r.hours)) || 0, pct: Math.min(100, Math.max(0, Math.round(Number(r.pct)) || 0)) }))
     .filter(r => r.hours > 0).sort((a, b) => a.hours - b.hours).slice(0, 3);
 }
+// The rules for a cancel reason: weather uses the weather rules, everything else the normal ones.
+export function policyFor(s, category) { return category === 'weather' ? policyOf({ cancelPolicy: s.weatherPolicy || [] }) : policyOf(s); }
+export function weatherText(s) {
+  const charged = policyOf({ cancelPolicy: s.weatherPolicy || [] }).filter(r => r.pct > 0);
+  if (!charged.length) return 'Weather cancellations are always free.';
+  return 'Weather: ' + charged.slice().reverse().map(r => `less than ${r.hours} hours ${r.pct === 100 ? 'full price' : r.pct + '%'}`).join(', ') + ', otherwise free.';
+}
 export function feePctAt(policy, hoursLeft) { for (const r of policy) if (hoursLeft < r.hours) return r.pct; return 0; }
 // Hours before a lesson after which cancelling or moving costs something (0 = always free).
 export function freeUntil(policy) { const charged = policy.filter(r => r.pct > 0); return charged.length ? charged[charged.length - 1].hours : 0; }
@@ -61,7 +71,47 @@ export function policyText(policy) {
   return parts.join(' ');
 }
 // What a lesson costs: its price, or the late-cancel share of it if it was cancelled with a fee.
-export function chargeOf(b) { return b.cancelled ? Math.round((Number(b.rate) || 0) * (Number(b.cancelPct) || 0)) / 100 : Number(b.rate) || 0; }
+export function chargeOf(b) { return b.cancelled ? feeOf(b) : Number(b.rate) || 0; }
+
+// ----- cancellations -----
+// Every cancel keeps the lesson, marked cancelled, with: reasonCategory, reasonNote, cancelledAt, cancelledBy,
+// noticeHours, feePercent and feeAmount. Older records used cancelPct/cancelReason, or only an activity-log entry.
+export const REASONS = [['weather', 'Weather'], ['travel', 'Travel'], ['sick', 'Sick'], ['conflict', 'Schedule conflict'], ['other', 'Other']];
+export const REASON_LABEL = Object.fromEntries(REASONS);
+// Older free-text reasons, sorted into today's categories when read (old data is never rewritten).
+export function textCategory(t) {
+  const x = String(t || '').toLowerCase();
+  if (/\b(sick|ill|illness)\b/.test(x)) return 'sick';
+  if (/rain|weather|storm|wind/.test(x)) return 'weather';
+  if (/travel|trip|away|vacation/.test(x)) return 'travel';
+  return 'other';
+}
+export function categoryOf(x) {
+  if (REASON_LABEL[x.reasonCategory]) return x.reasonCategory;
+  return textCategory([x.cancelReason, x.reason, x.reasonNote, x.note].filter(Boolean).join(' '));
+}
+export function reasonText(x) {
+  const cat = categoryOf(x), note = x.reasonNote || x.note || '';
+  return REASON_LABEL[cat] + (note ? `: ${note}` : '');
+}
+export function feePctOf(b) { return Number(b.feePercent ?? b.cancelPct ?? b.pct) || 0; }
+export function feeOf(b) {
+  if (b.feeAmount != null) return Number(b.feeAmount) || 0;
+  return (b.paidMethod === 'package' || b.method === 'package') ? 0 : Math.round((Number(b.rate) || 0) * feePctOf(b)) / 100;
+}
+// Hours of notice: cancel time to lesson start (negative = after it started). null when unknown.
+export function noticeOf(x) {
+  if (x.noticeHours != null) return Number(x.noticeHours);
+  const at = tsDate(x.cancelledAt || x.at);
+  return at && x.date && x.time ? (startAtDate(x.date, x.time) - at) / 3600000 : null;
+}
+export function fmtNotice(h) {
+  if (h == null || isNaN(h)) return '–';
+  if (h < 0) return 'after start';
+  if (h < 48) return `${Math.round(h)} hr${Math.round(h) === 1 ? '' : 's'}`;
+  const d = Math.round(h / 24 * 10) / 10;
+  return `${d} days`;
+}
 
 export function lessonById(settings, id) {
   return settings.lessonTypes.find(l => l.id === id) || settings.lessonTypes[0];
@@ -136,7 +186,7 @@ export function hoursUntil(date, time) { return (startAtDate(date, time).getTime
 export function mirrorOf(b) {
   return { date: b.date, time: b.time, lessonName: b.lessonName || 'Lesson', minutes: Number(b.minutes) || 60, rate: Number(b.rate) || 0,
     method: b.method || 'venmo', status: b.status || 'unpaid', paidOn: b.paidOn || null, paidMethod: b.paidMethod || null,
-    ...(b.cancelled ? { cancelled: true, cancelPct: Number(b.cancelPct) || 0, cancelReason: b.cancelReason || '' } : {}) };
+    ...(b.cancelled ? { cancelled: true, feePercent: feePctOf(b), reasonCategory: categoryOf(b), reasonNote: b.reasonNote || '' } : {}) };
 }
 
 // ----- time stamps and the activity log -----
@@ -148,8 +198,7 @@ export function fmtStamp(v) {
 }
 // Event types a customer also sees on their own link.
 export const CUSTOMER_EVENTS = ['booked', 'moved', 'cancelled', 'paid', 'unpaid', 'package_added', 'package_removed', 'adjustment', 'bill_paid', 'taken', 'untaken'];
-export const CANCEL_REASONS = ['Rain / weather', 'Customer cancelled', 'Coach cancelled', 'Sick', 'Other'];
-export const CUSTOMER_REASONS = ['Can’t make it', 'Sick', 'Weather', 'Other'];
+
 const PAY = { venmo: 'Venmo', cash: 'cash', check: 'check', package: 'package', bill: 'monthly bill' };
 // Change to the package-lesson balance caused by one event.
 export function creditDelta(e) {
@@ -199,24 +248,28 @@ export function eventText(e) {
 export function monthRange(ds) { const m = monthStart(ds); return [m, addDays(m, daysInMonth(m) - 1)]; }
 const isPkg = l => l.paidMethod === 'package' || l.method === 'package';
 const sumRate = a => Math.round(a.reduce((t, l) => t + chargeOf(l), 0) * 100) / 100;
+const freeCancel = l => l.cancelled && !feePctOf(l);
 // One customer's bill for a month: lessons dated in the month, 'cancelled' log entries dated in the month,
 // and their account credit (+ lowers the bill, − is an extra charge).
 export function monthBill(lessons, cancels, moneyCredit) {
   const byDT = (a, b) => (a.date + a.time).localeCompare(b.date + b.time);
   const items = lessons.slice().sort(byDT);
-  const charged = items.filter(l => !isPkg(l));
+  const charged = items.filter(l => !isPkg(l) && !freeCancel(l));
   const billed = sumRate(charged), paid = sumRate(charged.filter(l => l.status === 'paid'));
   const unpaid = billed - paid, credit = Number(moneyCredit) || 0;
   // Late cancels stay on the bill as their own (charged) lesson line, so only free cancellations are listed separately.
+  // cancels = older activity-log-only cancellations (no lesson record left); today's cancels are lesson records in items.
   return { items, charged, unpaidLessons: charged.filter(l => l.status !== 'paid'), cancels: cancels.filter(c => !c.pct).sort(byDT),
-    lateCancels: items.filter(l => l.cancelled),
+    lateCancels: items.filter(l => l.cancelled && feePctOf(l)), freeCancels: items.filter(freeCancel),
     billed, paid, unpaid, credit, due: Math.max(0, unpaid - credit), creditUsed: credit > 0 ? Math.min(credit, unpaid) : credit };
 }
 export function billLines(bill) {
-  const lines = bill.items.map(l => l.cancelled
-    ? `${fmtDate(l.date)}, ${fmtTime(l.time)} — late cancel${l.cancelReason ? ` (${l.cancelReason})` : ''}, ${l.cancelPct}%: ${isPkg(l) ? 'package lesson used' : money(chargeOf(l)) + (l.status === 'paid' ? ' (paid)' : '')}`
-    : `${fmtDate(l.date)}, ${fmtTime(l.time)} — ${isPkg(l) ? 'package lesson' : money(l.rate) + (l.status === 'paid' ? ' (paid)' : '')}`);
-  bill.cancels.forEach(c => lines.push(`${fmtDate(c.date)} — cancelled${c.reason ? ` (${c.reason})` : ''}, no charge${c.credit ? `; ${money(c.credit)} credited` : ''}`));
+  const lines = bill.items.map(l => !l.cancelled
+    ? `${fmtDate(l.date)}, ${fmtTime(l.time)} — ${isPkg(l) ? 'package lesson' : money(l.rate) + (l.status === 'paid' ? ' (paid)' : '')}`
+    : feePctOf(l)
+      ? `${fmtDate(l.date)}, ${fmtTime(l.time)} — late cancel (${reasonText(l)}), ${feePctOf(l)}%: ${isPkg(l) ? 'package lesson used' : money(chargeOf(l)) + (l.status === 'paid' ? ' (paid)' : '')}`
+      : `${fmtDate(l.date)}, ${fmtTime(l.time)} — cancelled (${reasonText(l)}), no charge`);
+  bill.cancels.forEach(c => lines.push(`${fmtDate(c.date)} — cancelled (${reasonText(c)}), no charge${c.credit ? `; ${money(c.credit)} credited` : ''}`));
   return lines;
 }
 export function billText(first, monthLabel, bill, { venmo, link } = {}) {
@@ -296,6 +349,7 @@ const S = (d, extra = '') => `<svg width="20" height="20" viewBox="0 0 24 24" fi
 export const ICON = {
   back: S('<path d="M15 5l-7 7 7 7"/>'),
   bill: S('<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h3"/>'),
+  chart: S('<path d="M4 20V11M10 20V5M16 20v-8M21 20H3"/>'),
   rain: S('<path d="M7 15a4 4 0 0 1 .5-8A5.5 5.5 0 0 1 18 8.5a3.5 3.5 0 0 1-1 6.5H7z"/><path d="M9 18l-1 2M13 18l-1 2M17 18l-1 2"/>'),
   next: S('<path d="M9 5l7 7-7 7"/>'),
   arrow: S('<path d="M5 12h14M13 6l6 6-6 6"/>'),
